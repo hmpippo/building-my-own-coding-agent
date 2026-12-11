@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
 	"github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/shared"
 
@@ -17,10 +18,14 @@ import (
 
 // OpenAIProvider implements Provider on OpenAI's Chat Completions API.
 // Works for any chat-capable model: gpt-4o, gpt-5, gpt-5-codex, o3-mini, etc.
+// The same adapter also serves any OpenAI-compatible endpoint (OpenRouter,
+// a local MLX server, Ollama, vLLM) — only the base URL, key, and the name
+// of the token-limit field differ.
 // This file is the only place in the harness that imports openai-go.
 type OpenAIProvider struct {
 	client    openai.Client
 	model     string
+	kind      string
 	system    string
 	maxTokens int64
 
@@ -32,12 +37,38 @@ type OpenAIProvider struct {
 // from the environment by default; pass option.WithAPIKey if you need to
 // override.
 func NewOpenAIProvider(model, system string, maxTokens int64) *OpenAIProvider {
+	return NewOpenAICompatibleProvider("openai", "", "", model, system, maxTokens)
+}
+
+// NewOpenAICompatibleProvider points the same adapter at an arbitrary
+// OpenAI-compatible endpoint. kind is the short name reported to /provider
+// ("openai", "openrouter", "mlx"); baseURL and apiKey are optional and fall
+// back to the SDK's defaults when empty, which matters for keyless local
+// servers.
+func NewOpenAICompatibleProvider(kind, baseURL, apiKey, model, system string, maxTokens int64) *OpenAIProvider {
+	if kind == "" {
+		kind = "openai"
+	}
+	var opts []option.RequestOption
+	if baseURL != "" {
+		opts = append(opts, option.WithBaseURL(baseURL))
+	}
+	if apiKey != "" {
+		opts = append(opts, option.WithAPIKey(apiKey))
+	}
 	return &OpenAIProvider{
-		client:    openai.NewClient(),
+		client:    openai.NewClient(opts...),
 		model:     model,
+		kind:      kind,
 		system:    system,
 		maxTokens: maxTokens,
 	}
+}
+
+// Kind reports which backend this instance is configured for. /provider and
+// /model use it to display and suggest models; it is not part of Provider.
+func (p *OpenAIProvider) Kind() string {
+	return p.kind
 }
 
 func (p *OpenAIProvider) Model() string {
@@ -62,8 +93,16 @@ func (p *OpenAIProvider) EstimatedCostUSD() float64 {
 	p.mu.Lock()
 	u := p.total
 	model := p.model
+	kind := p.kind
 	p.mu.Unlock()
+	// A local model burns your electricity, not your credits.
+	if kind == "mlx" {
+		return 0
+	}
 	rates, ok := openaiPricing[model]
+	if !ok {
+		rates, ok = openrouterPricing[model]
+	}
 	if !ok {
 		return -1
 	}
@@ -77,18 +116,25 @@ func (p *OpenAIProvider) Send(ctx context.Context, messages []api.Message, tools
 	model := p.model
 	p.mu.Unlock()
 
-	reqSummary := fmt.Sprintf("→ openai.Send model=%s msgs=%d tools=%d", model, len(messages), len(tools))
+	reqSummary := fmt.Sprintf("→ %s.Send model=%s msgs=%d tools=%d", p.kind, model, len(messages), len(tools))
 	reqID := debug.Recordp("provider", debug.LevelInfo, reqSummary, marshalRequestPayload(model, p.system, p.maxTokens, messages, tools))
 	start := time.Now()
-	resp, err := p.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-		Model:               shared.ChatModel(model),
-		Messages:            p.toMessages(messages),
-		Tools:               p.toTools(tools),
-		MaxCompletionTokens: param.NewOpt(p.maxTokens),
-	})
+	params := openai.ChatCompletionNewParams{
+		Model:    shared.ChatModel(model),
+		Messages: p.toMessages(messages),
+		Tools:    p.toTools(tools),
+	}
+	// OpenAI's newer models renamed the field to max_completion_tokens;
+	// OpenRouter and local servers still document max_tokens.
+	if p.kind == "openai" {
+		params.MaxCompletionTokens = param.NewOpt(p.maxTokens)
+	} else {
+		params.MaxTokens = param.NewOpt(p.maxTokens)
+	}
+	resp, err := p.client.Chat.Completions.New(ctx, params)
 	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
-		debug.Recordfc(reqID, "provider", debug.LevelError, "← openai.Send error (%v): %v", elapsed, err)
+		debug.Recordfc(reqID, "provider", debug.LevelError, "← %s.Send error (%v): %v", p.kind, elapsed, err)
 		return api.Response{}, err
 	}
 	if len(resp.Choices) == 0 {
@@ -119,8 +165,8 @@ func (p *OpenAIProvider) Send(ctx context.Context, messages []api.Message, tools
 	p.mu.Lock()
 	p.total = p.total.Add(out.Usage)
 	p.mu.Unlock()
-	respSummary := fmt.Sprintf("← openai.Send (%v in=%d out=%d cache=%d stop=%s)",
-		elapsed, out.Usage.InputTokens, out.Usage.OutputTokens, out.Usage.CacheReadTokens, out.StopReason)
+	respSummary := fmt.Sprintf("← %s.Send (%v in=%d out=%d cache=%d stop=%s)",
+		p.kind, elapsed, out.Usage.InputTokens, out.Usage.OutputTokens, out.Usage.CacheReadTokens, out.StopReason)
 	debug.Recordpc(reqID, "provider", debug.LevelInfo, respSummary, marshalResponsePayload(out, elapsed))
 	return out, nil
 }
@@ -244,4 +290,11 @@ var openaiPricing = map[string]openaiRates{
 	"gpt-5-mini":  {InputPerMillion: 0.25, OutputPerMillion: 2.00, CacheReadPerMillion: 0.025},
 	"o1":          {InputPerMillion: 15.00, OutputPerMillion: 60.00, CacheReadPerMillion: 7.50},
 	"o3-mini":     {InputPerMillion: 1.10, OutputPerMillion: 4.40, CacheReadPerMillion: 0.55},
+}
+
+// openrouterPricing covers only the free router for now. Paid OpenRouter
+// models fall through to -1 ("no rate") rather than a guessed number —
+// wrong cost estimates are worse than none.
+var openrouterPricing = map[string]openaiRates{
+	"openrouter/free": {},
 }

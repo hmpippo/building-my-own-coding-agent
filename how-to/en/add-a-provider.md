@@ -127,6 +127,8 @@ If your provider can report token usage, add a non-interface `TotalUsage()` meth
 
 The interface absorbs all of that; the agent loop and tools don't care which is in use. Switch at runtime with `LLM_PROVIDER=openai` (and optionally `LLM_MODEL=gpt-5-codex`).
 
+The same adapter is not OpenAI-specific. `NewOpenAICompatibleProvider(kind, baseURL, apiKey, ...)` points it at OpenRouter, a local `mlx_lm.server`, Ollama, or vLLM — see the `openrouter` and `mlx` cases in `newProviderByName` (`main.go`). Two differences matter: those endpoints document `max_tokens` rather than `max_completion_tokens`, and local servers may not want an `Authorization` header at all.
+
 ## See also
 
 - [`follow_along/en/03-the-provider-interface.md`](../../follow_along/en/03-the-provider-interface.md) for why the interface looks the way it does.

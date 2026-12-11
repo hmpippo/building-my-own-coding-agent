@@ -26,7 +26,7 @@ var commands = map[string]command{}
 
 func init() {
 	commands["help"] = command{description: "show available commands", run: cmdHelp}
-	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai]", run: cmdProvider}
+	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
 	commands["clear"] = command{description: "clear conversation history", run: cmdClear}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
@@ -147,6 +147,16 @@ var knownModels = map[string][]string{
 		"gpt-4o-mini",
 		"o3-mini",
 	},
+	"openrouter": {
+		"openrouter/free",
+		"openrouter/auto",
+		"anthropic/claude-sonnet-4.5",
+		"openai/gpt-5-codex",
+		"qwen/qwen3-coder",
+	},
+	"mlx": {
+		"DreamFoundries/Qwen3.5-4B-8bit",
+	},
 }
 
 func cmdModel(args string) {
@@ -192,8 +202,8 @@ func cmdProvider(args string) {
 	fmt.Printf("provider: %s  %s\n",
 		ui.Cyan(ProviderKind(rootAgent.Provider)),
 		ui.Dimmed("(model: "+rootAgent.Provider.Model()+")"))
-	if !apiKeySet(name) {
-		fmt.Println(ui.Dimmed("warning: " + apiKeyEnv(name) + " is not set; the next call will fail"))
+	if env := apiKeyEnv(name); env != "" && !apiKeySet(name) {
+		fmt.Println(ui.Dimmed("warning: " + env + " is not set; the next call will fail"))
 	}
 }
 
@@ -201,12 +211,17 @@ func apiKeySet(provider string) bool {
 	return os.Getenv(apiKeyEnv(provider)) != ""
 }
 
+// apiKeyEnv returns the env var holding the provider's key. An empty name
+// means the backend needs no key (e.g. a local MLX server), so cmdProvider
+// must not warn about it.
 func apiKeyEnv(provider string) string {
 	switch provider {
 	case "openai":
 		return "OPENAI_API_KEY"
 	case "anthropic":
 		return "ANTHROPIC_API_KEY"
+	case "openrouter":
+		return "OPENROUTER_API_KEY"
 	default:
 		return ""
 	}

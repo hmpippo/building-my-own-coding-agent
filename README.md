@@ -62,6 +62,28 @@ Then switch providers mid-session with the slash command — no restart needed:
 
 Both providers implement the same [`Provider`](internal/provider/provider.go) interface; the rest of the harness is unchanged when you swap. Setting `LLM_PROVIDER`/`LLM_MODEL` env vars still works as a startup default if you'd rather not type the command every session.
 
+### OpenRouter and local MLX
+
+The OpenAI adapter also serves any OpenAI-compatible endpoint; two more names are wired up already.
+
+OpenRouter (needs a tool-calling model — `openrouter/free` routes across free models and supports tools):
+
+```sh
+export OPENROUTER_API_KEY=sk-or-...
+LLM_PROVIDER=openrouter go run .            # defaults to openrouter/free
+LLM_PROVIDER=openrouter LLM_MODEL=anthropic/claude-sonnet-4.5 go run .
+```
+
+Local MLX via `mlx_lm.server` (the server exposes the OpenAI API on port 8080; no key needed):
+
+```sh
+mlx_lm.server --model DreamFoundries/Qwen3.5-4B-8bit --port 8080
+# in another shell
+LLM_PROVIDER=mlx go run .
+```
+
+`OPENROUTER_BASE_URL` and `MLX_BASE_URL` override the defaults (`https://openrouter.ai/api/v1` and `http://127.0.0.1:8080/v1`). The model must support tool calling or the agent loop has nothing to act with; small local models are fine for a look around, less so for long tool chains — `/compact sliding` keeps the context in check.
+
 Type `/help` to see commands. Try:
 
 - `list the files here`
@@ -80,8 +102,8 @@ The harness is built around three orthogonal extension points. Each lives in its
         │
         ├── internal/api/             shared types (Message, Block, ToolDef, …)
         │
-        ├── internal/provider/        Provider interface + Anthropic impl
-        │     Send messages → get response. Swap to add OpenAI etc.
+        ├── internal/provider/        Provider interface + Anthropic/OpenAI impls
+        │     Send messages → get response. Swap to add a backend.
         │
         ├── internal/tool/            Tool interface + Registry + one file per tool
         │     Self-registers via init() — drop a file in, it appears.
@@ -101,7 +123,7 @@ The harness is built around three orthogonal extension points. Each lives in its
 ├── commands.go          slash command registry
 └── internal/
     ├── api/             Message, Block, ToolDef, Response, RenderTranscript
-    ├── provider/        Provider interface + AnthropicProvider
+    ├── provider/        Provider interface + AnthropicProvider / OpenAIProvider
     ├── tool/            Tool interface + Registry + bash / readfile / writefile
     ├── compact/         CompactionStrategy + SlidingWindow / Summarize / Logging
     └── ui/              banner, spinner, input (Bubble Tea), styling helpers
@@ -129,7 +151,7 @@ Then change one line in `main.go`:
 llm = provider.NewOpenAIProvider(...)  // instead of provider.NewAnthropicProvider
 ```
 
-The adapter is the only place that knows the SDK's wire format. The rest of the harness deals in generic `Message` / `Block` / `ToolDef` types. See `internal/provider/anthropic.go` for the reference.
+The adapter is the only place that knows the SDK's wire format. The rest of the harness deals in generic `Message` / `Block` / `ToolDef` types. See `internal/provider/anthropic.go` for the reference. OpenAI-compatible endpoints (OpenRouter, a local MLX/Ollama/vLLM server) reuse `NewOpenAICompatibleProvider` with a base URL — see the `openrouter` and `mlx` cases in `main.go`.
 
 ### 2. Tools
 
@@ -200,7 +222,7 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | Command | Effect |
 |---|---|
 | `/help` | List all commands |
-| `/provider [anthropic\|openai] [model]` | Show or swap the LLM provider |
+| `/provider [anthropic\|openai\|openrouter\|mlx] [model]` | Show or swap the LLM provider |
 | `/model [name]` | Show current model or change it (provider-aware suggestions) |
 | `/tokens` | Show cumulative input/output tokens and estimated cost |
 | `/debug [on\|off\|clear]` | Toggle the live debug panel (provider calls, tool dispatch, compaction) |

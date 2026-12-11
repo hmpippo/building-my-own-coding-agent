@@ -264,7 +264,29 @@ func main() {
 // KnownProviders is the ordered list of names accepted by /provider and by
 // $LLM_PROVIDER. Update both this list and newProviderByName when adding a
 // backend.
-var KnownProviders = []string{"anthropic", "openai"}
+var KnownProviders = []string{"anthropic", "openai", "openrouter", "mlx"}
+
+// providerDefaults keeps per-backend defaults out of the switch so the
+// OpenRouter/MLX endpoints stay discoverable in one place. The base URL is
+// overridable with <KIND>_BASE_URL; the key is read from the env var named
+// here ("" means the backend needs no key).
+var providerDefaults = map[string]struct {
+	model   string
+	baseURL string
+	apiKey  string // env var name; "" means the backend needs no key
+}{
+	"openai":     {model: "gpt-5-codex", apiKey: "OPENAI_API_KEY"},
+	"openrouter": {model: "openrouter/free", baseURL: "https://openrouter.ai/api/v1", apiKey: "OPENROUTER_API_KEY"},
+	"mlx":        {model: "DreamFoundries/Qwen3.5-4B-8bit", baseURL: "http://127.0.0.1:8080/v1", apiKey: ""},
+}
+
+// envOr returns the env var's value or fallback when it is unset/empty.
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // newProvider picks the initial provider at startup, honoring $LLM_PROVIDER
 // and $LLM_MODEL as optional defaults. Mid-session swaps go through the
@@ -292,11 +314,22 @@ func newProviderByName(name, model, sysPrompt string) (provider.Provider, error)
 			m = anthropic.ModelClaudeOpus4_7
 		}
 		return provider.NewAnthropicProvider(m, 8192, sysPrompt), nil
-	case "openai":
+	case "openai", "openrouter", "mlx":
+		d := providerDefaults[name]
 		if model == "" {
-			model = "gpt-5-codex"
+			model = d.model
 		}
-		return provider.NewOpenAIProvider(model, sysPrompt, 8192), nil
+		// Only the compatible backends carry a default base URL; OpenAI's
+		// SDK already knows its own and honors OPENAI_BASE_URL itself.
+		baseURL := d.baseURL
+		if baseURL != "" {
+			baseURL = envOr(strings.ToUpper(name)+"_BASE_URL", baseURL)
+		}
+		apiKey := ""
+		if d.apiKey != "" {
+			apiKey = os.Getenv(d.apiKey)
+		}
+		return provider.NewOpenAICompatibleProvider(name, baseURL, apiKey, model, sysPrompt, 8192), nil
 	default:
 		return nil, fmt.Errorf("unknown provider %q (try one of %s)", name, strings.Join(KnownProviders, ", "))
 	}
@@ -317,8 +350,13 @@ func switchProvider(name, model string) error {
 }
 
 // ProviderKind returns the short name of a provider value. Used by /model
-// and /provider to display the active backend.
+// and /provider to display the active backend. Providers that serve several
+// backends (the OpenAI-compatible adapter also backs OpenRouter and MLX)
+// report their own kind through an optional Kind() method.
 func ProviderKind(p provider.Provider) string {
+	if k, ok := p.(interface{ Kind() string }); ok {
+		return k.Kind()
+	}
 	switch p.(type) {
 	case *provider.AnthropicProvider:
 		return "anthropic"
