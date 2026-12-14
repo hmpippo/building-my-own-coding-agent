@@ -93,22 +93,44 @@ func TestSummarizeAndStore(t *testing.T) {
 		}
 	})
 
-	t.Run("failure still persists the session", func(t *testing.T) {
+	t.Run("failure writes nothing", func(t *testing.T) {
 		mem, root := newTestMemory(t)
 		p := &provider.MockProvider{Err: errors.New("boom")}
 		stored, err := summarizeAndStore(context.Background(), mem, p, history)
 		if err == nil {
 			t.Fatal("want the provider error back")
 		}
-		if !stored {
-			t.Fatal("a failed summary should still write the session file")
+		if stored {
+			t.Fatal("a failed summary must not report anything stored")
+		}
+		if err := mem.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		files, _ := filepath.Glob(filepath.Join(root, "sessions", "*.md"))
+		if len(files) != 0 {
+			t.Fatalf("session files = %v, want none", files)
+		}
+	})
+
+	t.Run("remember entries survive a failed summary", func(t *testing.T) {
+		// The summary is best-effort; an explicit remember call is not.
+		mem, root := newTestMemory(t)
+		if err := mem.Save(context.Background(), memory.Entry{
+			Kind:    memory.KindFact,
+			Content: "prefers tabs",
+		}); err != nil {
+			t.Fatalf("Save fact: %v", err)
+		}
+		p := &provider.MockProvider{Err: errors.New("boom")}
+		if stored, _ := summarizeAndStore(context.Background(), mem, p, history); stored {
+			t.Fatal("failed summary must not report stored")
 		}
 		if err := mem.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
 		body := readOnlySession(t, root)
-		if !strings.Contains(body, "(no summary)") {
-			t.Errorf("session missing placeholder header:\n%s", body)
+		if !strings.Contains(body, "prefers tabs") {
+			t.Errorf("explicit remember entry was lost:\n%s", body)
 		}
 	})
 

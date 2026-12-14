@@ -553,27 +553,19 @@ Transcript follows:
 // summarizeAndStore asks p for a recap of history and stores it as the
 // session-summary entry. The bool reports whether anything was written.
 //
-// A failed summary call (that the user didn't cancel) still stores a
-// "(no summary)" placeholder: the conversation happened, and losing the whole
-// session file because one API call failed is worse than an untitled entry.
-// Cancellation is different — the user chose to skip, so keep the file clean
-// and store nothing. Either way the caller gets the original error to report.
+// Nothing is written unless the model call succeeds. A timeout, a skip, and
+// a provider error all look the same from the user's side: the shell gets one
+// line explaining what happened, and no session file appears — which is
+// cheaper to explain than a file titled "(no summary)" followed by a line
+// claiming the summary was saved. Explicit remember entries are unaffected:
+// they live in the same draft and Close still flushes them.
 func summarizeAndStore(ctx context.Context, mem *memory.SessionFiles, p provider.Provider, history []api.Message) (bool, error) {
 	if len(history) == 0 {
 		return false, nil
 	}
 	summary, tags, err := summarizeSession(ctx, p, history)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return false, err
-		}
-		if saveErr := mem.Save(context.Background(), memory.Entry{
-			Kind:    memory.KindSessionSummary,
-			Content: "(no summary)",
-		}); saveErr != nil {
-			return false, saveErr
-		}
-		return true, err
+		return false, err
 	}
 	if err := mem.Save(ctx, memory.Entry{
 		Kind:    memory.KindSessionSummary,

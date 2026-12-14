@@ -47,10 +47,11 @@ type AgentRunner func(ctx context.Context, input string) error
 // while it runs and lets ctrl-c/ctrl-d skip it. nil means quit immediately.
 type ShutdownFunc func(ctx context.Context) error
 
-// shutdownTimeout bounds ShutdownFunc. This runs while the user is trying to
-// leave, so it is much shorter than any normal provider timeout; cancel and
-// move on rather than make quitting feel broken.
-const shutdownTimeout = 20 * time.Second
+// shutdownTimeout bounds ShutdownFunc. It runs while the user is trying to
+// leave, so it stays bounded — but summarization sends the whole transcript
+// and some providers are slow, so give it a real minute. A second
+// ctrl-c/ctrl-d skips it instantly; nothing about the wait is hidden.
+const shutdownTimeout = 60 * time.Second
 
 // ── messages ──────────────────────────────────────────────────────────────
 
