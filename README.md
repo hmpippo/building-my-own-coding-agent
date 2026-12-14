@@ -227,6 +227,8 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/tokens` | Show cumulative input/output tokens and estimated cost |
 | `/debug [on\|off\|clear]` | Toggle the live debug panel (provider calls, tool dispatch, compaction) |
 | `/clear` | Wipe conversation history |
+| `/save [path]` | Save the conversation as JSON (default `.harness_session.json`) |
+| `/load [path]` | Replace the conversation with a saved JSON file |
 | `/tools` | List registered tools |
 | `/subagents` | List registered and in-flight subagents |
 | `/compact [sliding\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |

@@ -24,22 +24,26 @@ const (
 )
 
 // Block is one piece of message content. Fields are interpreted based on Type.
+//
+// The json tags define the on-disk shape used by /save and /load (commands.go).
+// They live here because this type owns the persisted conversation format; a
+// new block kind means a new field and a new tag, in one place.
 type Block struct {
-	Type BlockType
+	Type BlockType `json:"type"`
 
-	Text string // BlockText
+	Text string `json:"text,omitempty"` // BlockText
 
-	ToolUseID string // BlockToolUse, BlockToolResult
-	ToolName  string // BlockToolUse
-	ToolInput string // BlockToolUse — raw JSON, pass-through to provider
+	ToolUseID string `json:"tool_use_id,omitempty"` // BlockToolUse, BlockToolResult
+	ToolName  string `json:"tool_name,omitempty"`   // BlockToolUse
+	ToolInput string `json:"tool_input,omitempty"`  // BlockToolUse — raw JSON, pass-through to provider
 
-	ToolResult string // BlockToolResult
-	IsError    bool   // BlockToolResult
+	ToolResult string `json:"tool_result,omitempty"` // BlockToolResult
+	IsError    bool   `json:"is_error,omitempty"`    // BlockToolResult
 }
 
 type Message struct {
-	Role    Role
-	Content []Block
+	Role    Role    `json:"role"`
+	Content []Block `json:"content"`
 }
 
 // HasToolResult reports whether the message contains any tool_result blocks.

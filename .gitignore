@@ -5,6 +5,9 @@
 # Runtime artifacts (compaction logs, etc.)
 *.log
 
+# /save output when no path is given — one conversation per working directory.
+.harness_session.json
+
 # Local MCP server config — may contain auth tokens. Track mcp.example.json instead.
 mcp.json
 

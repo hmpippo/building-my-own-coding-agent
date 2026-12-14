@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/betta-tech/byo-coding-agent/internal/api"
 	"github.com/betta-tech/byo-coding-agent/internal/compact"
@@ -48,6 +51,17 @@ func init() {
 		run:         cmdDebug,
 	}
 	commands["exit"] = command{description: "exit the harness", run: cmdExit}
+	commands["q"] = command{description: "quit the harness", run: cmdExit}
+	commands["save"] = command{
+		description: "save the current conversation",
+		usage:       "/save [path]",
+		run:         cmdSaveConversationHistory,
+	}
+	commands["load"] = command{
+		description: "load a conversation from a file",
+		usage:       "/load [path]",
+		run:         cmdLoadConversationHistory,
+	}
 }
 
 // tokenReporter is what cmdTokens type-asserts to. We didn't widen the
@@ -426,6 +440,141 @@ func cmdDebugShow(idStr string) {
 	fmt.Println(ui.HighlightPayload(e.Payload, 0))
 }
 
+// cmdExit asks the Bubble Tea program to stop instead of calling os.Exit.
+// This runs inside a tea.Cmd goroutine, and os.Exit would kill the process
+// before Bubble Tea's shutdown: the renderer would never leave the
+// alt-screen, re-show the cursor, disable mouse reporting, or restore the
+// tty's termios — leaving the shell in raw mode (that's the "mangled
+// terminal after /exit" bug). Program.Quit is goroutine-safe and is the
+// same path ctrl-d takes: QuitMsg → event loop exits → terminal restored.
 func cmdExit(_ string) {
-	os.Exit(0)
+	if activeProgram != nil {
+		activeProgram.Quit()
+	}
+}
+
+// ── conversation persistence ─────────────────────────────────────────────
+//
+// /save and /load round-trip the message slice through JSON. We persist the
+// raw blocks rather than a rendered transcript so tool_use/tool_result pairs
+// survive a reload: the provider rejects a tool_use whose result went missing.
+//
+// One file in the working directory, overwritten on every /save — the cheap
+// version of session management. Named sessions would live under
+// .harness/sessions/ (internal/memory has the shape for that).
+
+const (
+	conversationVersion = 1
+	conversationDefault = ".harness_session.json"
+)
+
+// conversationDoc is the envelope around the messages. The metadata is
+// diagnostic: /load warns when the file came from another provider, since
+// block shapes are provider-agnostic but the available tools are not.
+type conversationDoc struct {
+	Version  int           `json:"version"`
+	SavedAt  time.Time     `json:"saved_at"`
+	Provider string        `json:"provider"`
+	Model    string        `json:"model"`
+	Messages []api.Message `json:"messages"`
+}
+
+// resolveConversationPath turns the command's optional argument into a path.
+// Relative arguments are relative to the cwd, like every other tool here.
+func resolveConversationPath(arg string) string {
+	if arg == "" {
+		return conversationDefault
+	}
+	return filepath.Clean(arg)
+}
+
+func saveConversation(path string, doc conversationDoc) error {
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	// No parent-dir creation: a typo'd path should fail loudly instead of
+	// scattering empty directories. The default path is the cwd, which exists.
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+func loadConversation(path string) (conversationDoc, error) {
+	var doc conversationDoc
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return doc, err
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return doc, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if doc.Version > conversationVersion {
+		return doc, fmt.Errorf("%s needs a newer harness (file version %d, supported %d)",
+			path, doc.Version, conversationVersion)
+	}
+	if len(doc.Messages) == 0 {
+		return doc, fmt.Errorf("%s contains no messages", path)
+	}
+	return doc, nil
+}
+
+func cmdSaveConversationHistory(args string) {
+	msgs := rootAgent.Messages()
+	if len(msgs) == 0 {
+		fmt.Println(ui.Dimmed("nothing to save"))
+		return
+	}
+	path := resolveConversationPath(strings.TrimSpace(args))
+	doc := conversationDoc{
+		Version:  conversationVersion,
+		SavedAt:  time.Now(),
+		Provider: ProviderKind(rootAgent.Provider),
+		Model:    rootAgent.Provider.Model(),
+		Messages: msgs,
+	}
+	if err := saveConversation(path, doc); err != nil {
+		fmt.Printf("save: %v\n", err)
+		return
+	}
+	fmt.Printf("saved %s to %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(msgs))), path)
+}
+
+func cmdLoadConversationHistory(args string) {
+	path := resolveConversationPath(strings.TrimSpace(args))
+	doc, err := loadConversation(path)
+	if err != nil {
+		fmt.Printf("load: %v\n", err)
+		return
+	}
+	// Unconditional replace: /load means "make this the conversation".
+	rootAgent.SetMessages(doc.Messages)
+	fmt.Printf("loaded %s from %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(doc.Messages))), path)
+	if doc.Provider != ProviderKind(rootAgent.Provider) {
+		fmt.Println(ui.Dimmed(fmt.Sprintf(
+			"note: saved with %s/%s, now running %s/%s — messages are provider-agnostic, tools may differ",
+			doc.Provider, doc.Model, ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())))
+	}
+	// SetMessages only changes what goes to the model. The scrollback is
+	// accumulated output, so print a tail to make the load visibly real.
+	printConversationPreview(doc.Messages, 4, 160)
+}
+
+// printConversationPreview shows the last maxMessages messages so the user
+// can recognise what context just came back. Lines are clipped: a tool result
+// can be an entire file, and the point here is recognition, not replay.
+func printConversationPreview(msgs []api.Message, maxMessages, maxCols int) {
+	if len(msgs) == 0 || maxMessages <= 0 {
+		return
+	}
+	tail := msgs
+	if len(tail) > maxMessages {
+		tail = tail[len(tail)-maxMessages:]
+	}
+	fmt.Println(ui.Dimmed("… recent context:"))
+	rendered := strings.TrimRight(api.RenderTranscript(tail), "\n")
+	for _, line := range strings.Split(rendered, "\n") {
+		if runes := []rune(line); maxCols > 0 && len(runes) > maxCols {
+			line = string(runes[:maxCols]) + "…"
+		}
+		fmt.Println(ui.Dimmed("  " + line))
+	}
 }
