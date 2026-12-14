@@ -8,20 +8,22 @@ import (
 	"golang.org/x/term"
 )
 
-// The big banner is 75 cols wide. We need ~78 cols of terminal to render it
+// The big banner is 65 cols wide. We need ~68 cols of terminal to render it
 // without wrapping (a little breathing room).
 const (
-	bigBannerMinWidth = 78
-	BigBannerWidth    = 75 // visual width of the wordmark, used by the shine animation
+	bigBannerMinWidth = 68
+	BigBannerWidth    = 65 // visual width of the wordmark, used by the shine animation
 )
 
+// FIGlet "ANSI Shadow" wordmark. The leading space on the first row is part
+// of the A glyph's shadow corner, not padding — leave it.
 const bigBanner = `
-██████╗ ███████╗████████╗████████╗ █████╗ ████████╗███████╗ ██████╗██╗  ██╗
-██╔══██╗██╔════╝╚══██╔══╝╚══██╔══╝██╔══██╗╚══██╔══╝██╔════╝██╔════╝██║  ██║
-██████╔╝█████╗     ██║      ██║   ███████║   ██║   █████╗  ██║     ███████║
-██╔══██╗██╔══╝     ██║      ██║   ██╔══██║   ██║   ██╔══╝  ██║     ██╔══██║
-██████╔╝███████╗   ██║      ██║   ██║  ██║   ██║   ███████╗╚██████╗██║  ██║
-╚═════╝ ╚══════╝   ╚═╝      ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚══════╝ ╚═════╝╚═╝  ╚═╝
+ █████╗ ██╗     ███████╗██╗  ██╗ ██████╗ ██████╗ ██████╗ ███████╗
+██╔══██╗██║     ██╔════╝╚██╗██╔╝██╔════╝██╔═══██╗██╔══██╗██╔════╝
+███████║██║     █████╗   ╚███╔╝ ██║     ██║   ██║██║  ██║█████╗
+██╔══██║██║     ██╔══╝   ██╔██╗ ██║     ██║   ██║██║  ██║██╔══╝
+██║  ██║███████╗███████╗██╔╝ ██╗╚██████╗╚██████╔╝██████╔╝███████╗
+╚═╝  ╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
 `
 
 // PrintBanner renders the startup banner. Falls back to a single-line
@@ -36,10 +38,10 @@ func BannerText(width int) string {
 	}
 	if width >= bigBannerMinWidth {
 		return BoldCyan + bigBanner + Reset +
-			Dimmed("              build your own coding agent") + "\n" +
-			Dimmed("              type a message · /help for commands · ctrl-d to exit") + "\n\n"
+			Dimmed("            build your own coding agent") + "\n" +
+			Dimmed("            type a message · /help for commands · ctrl-d to exit") + "\n\n"
 	}
-	return "\n" + Cyan("  BETTATECH") + Dimmed("  ·  build your own coding agent") + "\n" +
+	return "\n" + Cyan("  ALEXCODE") + Dimmed("  ·  build your own coding agent") + "\n" +
 		Dimmed("  type a message or /help") + "\n\n"
 }
 
@@ -81,8 +83,8 @@ func AnimatedBanner(width, shineCol int) string {
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString(Dimmed("              build your own coding agent") + "\n")
-	sb.WriteString(Dimmed("              type a message · /help for commands · ctrl-d to exit") + "\n\n")
+	sb.WriteString(Dimmed("            build your own coding agent") + "\n")
+	sb.WriteString(Dimmed("            type a message · /help for commands · ctrl-d to exit") + "\n\n")
 	return sb.String()
 }
 

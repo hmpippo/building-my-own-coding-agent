@@ -22,3 +22,6 @@ site/
 
 # OS
 .DS_Store
+
+# env
+.env
