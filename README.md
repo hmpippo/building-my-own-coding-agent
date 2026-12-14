@@ -60,7 +60,15 @@ Then switch providers mid-session with the slash command — no restart needed:
 /model gpt-5           # change just the model on the current provider
 ```
 
-Both providers implement the same [`Provider`](internal/provider/provider.go) interface; the rest of the harness is unchanged when you swap. Setting `LLM_PROVIDER`/`LLM_MODEL` env vars still works as a startup default if you'd rather not type the command every session.
+Both providers implement the same [`Provider`](internal/provider/provider.go) interface; the rest of the harness is unchanged when you swap. You can also pick the backend at startup with flags, which is handy in scripts and aliases:
+
+```sh
+go run . --provider openai
+go run . --provider openrouter --model anthropic/claude-sonnet-4.5
+go run . --debug                  # same as HARNESS_DEBUG=1
+```
+
+Flags override environment variables, which override the built-in default (`anthropic`). `--provider` typos are fatal; `LLM_PROVIDER` typos still fall back to Anthropic with a warning. Run `go run . -h` for the short version.
 
 ### OpenRouter and local MLX
 
@@ -89,6 +97,8 @@ Type `/help` to see commands. Try:
 - `list the files here`
 - `write a hello.txt with a haiku in it`
 - `read main.go and tell me how the agent loop works`
+
+Everyday keys: `↑`/`↓` (or `ctrl-p`/`ctrl-n`) walk through previous prompts and `pgup`/`pgdn` scroll the conversation. `ctrl-d`, `ctrl-c`, and `/exit` all quit and summarize the session with a visible spinner; press the key again while the spinner is up to skip the summary. (`ctrl-c` still cancels an in-flight turn immediately, and denies an approval prompt.) On success the shell prints `[session summary saved]`; a failed summarizer still writes the session file with a `(no summary)` header. Set `HARNESS_SUMMARY=off` to skip the summary entirely. Terminal mouse reporting is off by default so drag-select and copy work normally; `/mouse on` enables click-to-select in the debug panel. `/copy [n]` puts the newest (or `n`th-newest) assistant reply on the clipboard with the platform's `pbcopy`/`xclip`/`wl-copy`.
 
 ## Architecture in 60 seconds
 
@@ -233,7 +243,9 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/subagents` | List registered and in-flight subagents |
 | `/compact [sliding\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |
 | `/verbose [on\|off]` | Toggle before/after printing on compaction |
-| `/exit` | Quit |
+| `/copy [n]` | Copy the newest (or `n`th-newest) assistant reply to the clipboard |
+| `/mouse [on\|off]` | Toggle terminal mouse reporting (off = native drag-select) |
+| `/exit` | Quit gracefully, running the session summary (`ctrl-d` twice skips it) |
 
 ## Now try
 

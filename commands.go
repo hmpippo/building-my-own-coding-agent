@@ -28,7 +28,7 @@ type command struct {
 var commands = map[string]command{}
 
 func init() {
-	commands["help"] = command{description: "show available commands", run: cmdHelp}
+	commands["h"] = command{description: "show available commands", run: cmdHelp}
 	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
 	commands["clear"] = command{description: "clear conversation history", run: cmdClear}
@@ -52,6 +52,16 @@ func init() {
 	}
 	commands["exit"] = command{description: "exit the harness", run: cmdExit}
 	commands["q"] = command{description: "quit the harness", run: cmdExit}
+	commands["copy"] = command{
+		description: "copy an assistant reply to the system clipboard",
+		usage:       "/copy [n]",
+		run:         cmdCopy,
+	}
+	commands["mouse"] = command{
+		description: "toggle terminal mouse reporting (off = drag-select to copy)",
+		usage:       "/mouse [on|off]",
+		run:         cmdMouse,
+	}
 	commands["save"] = command{
 		description: "save the current conversation",
 		usage:       "/save [path]",
@@ -440,16 +450,102 @@ func cmdDebugShow(idStr string) {
 	fmt.Println(ui.HighlightPayload(e.Payload, 0))
 }
 
-// cmdExit asks the Bubble Tea program to stop instead of calling os.Exit.
-// This runs inside a tea.Cmd goroutine, and os.Exit would kill the process
-// before Bubble Tea's shutdown: the renderer would never leave the
-// alt-screen, re-show the cursor, disable mouse reporting, or restore the
-// tty's termios — leaving the shell in raw mode (that's the "mangled
-// terminal after /exit" bug). Program.Quit is goroutine-safe and is the
-// same path ctrl-d takes: QuitMsg → event loop exits → terminal restored.
+// cmdExit asks the TUI to shut down gracefully. It sends a message instead
+// of calling os.Exit (which would skip Bubble Tea's cleanup and leave the
+// terminal in raw mode) and instead of Program.Quit directly, so the shutdown
+// summary gets a chance to run with a visible spinner — the same path ctrl-d
+// takes. A second ctrl-c/ctrl-d while it runs skips the summary.
 func cmdExit(_ string) {
 	if activeProgram != nil {
-		activeProgram.Quit()
+		// FromCommand tells the TUI that "running" here means the command
+		// dispatcher, not an agent turn, so the summary is safe to run.
+		activeProgram.Send(ui.QuitRequestMsg{FromCommand: true})
+	}
+}
+
+// cmdCopy copies assistant text straight from the message history. Reading
+// the raw blocks instead of the rendered scrollback keeps ANSI escapes, turn
+// dividers, and tool logs out of the clipboard.
+func cmdCopy(args string) {
+	n := 1
+	if args != "" {
+		v, err := strconv.Atoi(args)
+		if err != nil || v < 1 {
+			fmt.Println(ui.Dimmed("usage: /copy [n]  (n counts assistant replies, newest first)"))
+			return
+		}
+		n = v
+	}
+	text, err := lastAssistantText(rootAgent.Messages(), n)
+	if err != nil {
+		fmt.Printf("copy: %v\n", err)
+		return
+	}
+	if err := ui.CopyToClipboard(text); err != nil {
+		fmt.Printf("copy: %v\n", err)
+		return
+	}
+	fmt.Printf("copied %s to the clipboard\n", ui.Cyan(fmt.Sprintf("%d chars", len([]rune(text)))))
+}
+
+// lastAssistantText returns the nth-newest assistant message's text blocks,
+// joined. Replies that contain only tool calls are skipped so /copy lands on
+// prose rather than an empty string.
+func lastAssistantText(msgs []api.Message, n int) (string, error) {
+	seen := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != api.RoleAssistant {
+			continue
+		}
+		var b strings.Builder
+		for _, block := range msgs[i].Content {
+			if block.Type != api.BlockText {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(block.Text)
+		}
+		text := strings.TrimSpace(b.String())
+		if text == "" {
+			continue
+		}
+		seen++
+		if seen == n {
+			return text, nil
+		}
+	}
+	return "", fmt.Errorf("no assistant reply #%d to copy", n)
+}
+
+// mouseEnabled tracks the terminal's mouse-reporting state so a bare /mouse
+// toggles instead of always turning reporting on.
+var mouseEnabled bool
+
+// cmdMouse toggles terminal mouse reporting. Off (the default) lets the
+// terminal drag-select natively. On enables click-to-select in the debug
+// panel; holding Option (macOS) or Shift still selects text in most
+// terminals.
+func cmdMouse(args string) {
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "":
+		mouseEnabled = !mouseEnabled
+	case "on", "true", "yes":
+		mouseEnabled = true
+	case "off", "false", "no":
+		mouseEnabled = false
+	default:
+		fmt.Println(ui.Dimmed("usage: /mouse [on|off]"))
+		return
+	}
+	if activeProgram != nil {
+		activeProgram.Send(ui.MouseModeMsg{Enabled: mouseEnabled})
+	}
+	if mouseEnabled {
+		fmt.Println(ui.Dimmed("mouse: on — click debug events; hold Option/Shift to select text"))
+	} else {
+		fmt.Println(ui.Dimmed("mouse: off — drag to select and copy as usual"))
 	}
 }
 

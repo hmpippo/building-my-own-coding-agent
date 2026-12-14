@@ -6,7 +6,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -79,19 +82,100 @@ func notifyDebugUI() {
 	}
 }
 
-// envTruthy reports whether an env var is set to a value humans normally
-// mean as "yes". Kept tiny on purpose: the harness has no central config
-// struct, just env vars read inline near the thing they affect, and this
-// avoids reinventing the parse rules every time.
-func envTruthy(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+// isTruthy reports whether a value humans normally mean as "yes" is set.
+// Kept tiny on purpose: the harness has no central config struct, just env
+// vars read inline near the thing they affect, and this avoids reinventing
+// the parse rules every time. Split from os.Getenv so flag parsing and
+// tests can exercise it directly.
+func isTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "on":
 		return true
 	}
 	return false
 }
 
+// startupConfig is the resolved provider selection for this process. Flags
+// win over environment variables, which win over built-in defaults — the
+// same precedence a shell user expects from every other CLI.
+type startupConfig struct {
+	provider         string
+	model            string
+	debug            bool
+	providerExplicit bool // --provider was passed; typos should be fatal
+}
+
+// startupUsage is printed for -h and for flag parse errors. Deliberately
+// short: the full provider list and defaults live in README.md, and the
+// in-session /provider command can show them too.
+const startupUsage = `usage: go run . [--provider NAME] [--model NAME] [--debug]
+
+  --provider NAME  LLM backend: anthropic, openai, openrouter, mlx
+                   (overrides $LLM_PROVIDER)
+  --model NAME     model id for that backend (overrides $LLM_MODEL)
+  --debug          start with the debug event panel enabled
+                   (same as HARNESS_DEBUG=1)
+`
+
+// parseStartupFlags resolves flags + environment into a startupConfig.
+// unset flags fall through to $LLM_PROVIDER/$LLM_MODEL so the existing
+// env-only workflow keeps working.
+func parseStartupFlags(args []string, getenv func(string) string) (startupConfig, error) {
+	fs := flag.NewFlagSet("harness", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // main prints startupUsage itself
+	providerName := fs.String("provider", "", "LLM backend")
+	model := fs.String("model", "", "model id")
+	debugOn := fs.Bool("debug", false, "enable the debug panel")
+	if err := fs.Parse(args); err != nil {
+		return startupConfig{}, err
+	}
+	if fs.NArg() > 0 {
+		return startupConfig{}, fmt.Errorf("unexpected argument %q (the harness takes no positional arguments)", fs.Arg(0))
+	}
+
+	cfg := startupConfig{
+		provider: getenv("LLM_PROVIDER"),
+		model:    getenv("LLM_MODEL"),
+		debug:    isTruthy(getenv("HARNESS_DEBUG")),
+	}
+	if cfg.provider == "" {
+		cfg.provider = "anthropic"
+	}
+	if *providerName != "" {
+		cfg.provider = *providerName
+		cfg.providerExplicit = true
+	}
+	if *model != "" {
+		cfg.model = *model
+	}
+	if *debugOn {
+		cfg.debug = true
+	}
+	return cfg, nil
+}
+
+// summaryDisabled reports whether the shutdown summary should be skipped
+// entirely. Useful for metered or unreachable backends where a graceful
+// quit still shouldn't make a network call.
+func summaryDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("HARNESS_SUMMARY"))) {
+	case "off", "0", "false", "no":
+		return true
+	}
+	return false
+}
+
 func main() {
+	cfg, err := parseStartupFlags(os.Args[1:], os.Getenv)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stderr, startupUsage)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "%v\n\n%s", err, startupUsage)
+		os.Exit(2)
+	}
+
 	// AGENTS.md (chapter 15) and the memory preamble (chapter 19) both
 	// extend the system prompt with project context. AGENTS.md is
 	// human-authored; the memory preamble is summaries the agent itself
@@ -109,27 +193,38 @@ func main() {
 		}
 	}
 
-	llm := newProvider(activeSysPrompt)
+	llm, err := newProvider(cfg, activeSysPrompt)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "provider: %v\n", err)
+		os.Exit(2)
+	}
 
-	// At shutdown, summarize the session via the model and persist it. The
-	// auto-summary is the piece that makes the *next* session start
-	// knowing something. Best-effort: a failed summary call still flushes
-	// whatever draft entries exist via Close, with "(no summary)" as the
-	// header.
+	// Shared between the shutdown callback (tea goroutine) and the reporting
+	// below (main goroutine once Run returns).
+	var (
+		summaryMu     sync.Mutex
+		summaryErr    error
+		summaryStored bool
+	)
+
+	// Close only flushes the in-memory draft to disk — it never calls the
+	// network, so it is safe after the TUI has exited. The expensive part
+	// (the summary) runs *before* the TUI quits, from the shutdown callback
+	// below, so the shell is never left hanging on an invisible API call.
 	defer func() {
 		if mem == nil {
 			return
 		}
-		msgs := rootAgent.Messages()
-		if len(msgs) > 0 {
-			summary, tags := summarizeSession(context.Background(), llm, msgs)
-			_ = mem.Save(context.Background(), memory.Entry{
-				Kind:    memory.KindSessionSummary,
-				Content: summary,
-				Tags:    tags,
-			})
+		if err := mem.Close(); err != nil {
+			fmt.Printf("[memory: %v]\n", err)
+			return
 		}
-		_ = mem.Close()
+		summaryMu.Lock()
+		stored := summaryStored
+		summaryMu.Unlock()
+		if stored {
+			fmt.Println("[session summary saved]")
+		}
 	}()
 
 	// MCP servers are opt-in via mcp.json. If the file is absent, no servers
@@ -162,6 +257,31 @@ func main() {
 	rootAgent.Compactor = compact.NoCompaction{}
 	rootAgent.MaxTurns = 50
 
+	// shutdown runs from the TUI's quit sequence: ctrl-c, ctrl-d, or /exit
+	// start it, the status line shows a spinner, and a second ctrl-c/ctrl-d
+	// skips it. It lives here rather than in a defer because anything that
+	// runs after program.Run() returns leaves the user staring at a restored
+	// terminal for the whole provider call — the hang this replaced.
+	var shutdown ui.ShutdownFunc
+	if mem != nil && !summaryDisabled() {
+		shutdown = func(ctx context.Context) error {
+			// Read the provider here, not the startup `llm`: /provider can
+			// swap it mid-session and /model mutates it in place, so a
+			// captured provider would summarize against a backend (and
+			// credentials) the user may no longer be on.
+			stored, err := summarizeAndStore(ctx, mem, rootAgent.Provider, rootAgent.Messages())
+			summaryMu.Lock()
+			if err != nil {
+				summaryErr = err
+			}
+			if stored {
+				summaryStored = true
+			}
+			summaryMu.Unlock()
+			return err
+		}
+	}
+
 	// The runner glues the input box to either commands or the agent loop.
 	// Slash commands are handled inline; everything else goes to the agent.
 	runner := func(ctx context.Context, input string) error {
@@ -187,7 +307,7 @@ func main() {
 		}
 		return api.Usage{}, -1
 	}
-	program := ui.NewProgram(runner, usageFunc)
+	program := ui.NewProgram(runner, usageFunc, shutdown)
 	activeProgram = program
 
 	// debug events from anywhere in the harness push a refresh into the TUI
@@ -196,13 +316,13 @@ func main() {
 		program.Send(ui.DebugRefreshMsg{})
 	})
 
-	// HARNESS_DEBUG=1 (or true/yes/on) starts the session with the debug
-	// panel already recording, so the very first request to the provider
-	// is captured without having to type /debug on after launch. The
+	// --debug (or HARNESS_DEBUG=1) starts the session with the debug panel
+	// already recording, so the very first request to the provider is
+	// captured without having to type /debug on after launch. The
 	// equivalent runtime toggle is `/debug` in commands.go; this is just
 	// the startup-time shortcut. We set the flag *after* SetSink above so
 	// the first recorded event already has a refresh path into the UI.
-	if envTruthy("HARNESS_DEBUG") {
+	if cfg.debug {
 		debug.SetEnabled(true)
 	}
 
@@ -259,6 +379,20 @@ func main() {
 		return
 	}
 	os.Stdout = originalStdout
+
+	// The UI showed the failure in its status line, but that screen is gone
+	// now. Repeat only the reason the next session won't remember this one —
+	// never the raw SDK payload, which can be multi-line.
+	summaryMu.Lock()
+	sumErr := summaryErr
+	summaryMu.Unlock()
+	if sumErr != nil && !errors.Is(sumErr, context.Canceled) {
+		if errors.Is(sumErr, context.DeadlineExceeded) {
+			fmt.Fprintln(originalStdout, "[session summary timed out; this session won't appear in the memory preamble]")
+		} else {
+			fmt.Fprintf(originalStdout, "[session summary failed: %v]\n", sumErr)
+		}
+	}
 }
 
 // KnownProviders is the ordered list of names accepted by /provider and by
@@ -288,20 +422,21 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-// newProvider picks the initial provider at startup, honoring $LLM_PROVIDER
-// and $LLM_MODEL as optional defaults. Mid-session swaps go through the
-// /provider slash command instead.
-func newProvider(sysPrompt string) provider.Provider {
-	name := os.Getenv("LLM_PROVIDER")
-	if name == "" {
-		name = "anthropic"
+// newProvider builds the initial provider from a resolved startupConfig.
+// Flags are validated: an explicit --provider typo is fatal rather than a
+// silent fallback, because "I meant openrouter" quietly running on Anthropic
+// is an expensive surprise. An env-var typo still falls back, preserving the
+// pre-flag behavior. Mid-session swaps go through /provider.
+func newProvider(cfg startupConfig, sysPrompt string) (provider.Provider, error) {
+	p, err := newProviderByName(cfg.provider, cfg.model, sysPrompt)
+	if err == nil {
+		return p, nil
 	}
-	p, err := newProviderByName(name, os.Getenv("LLM_MODEL"), sysPrompt)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "provider: %v (falling back to anthropic)\n", err)
-		p, _ = newProviderByName("anthropic", "", sysPrompt)
+	if cfg.providerExplicit {
+		return nil, err
 	}
-	return p
+	fmt.Fprintf(os.Stderr, "provider: %v (falling back to anthropic)\n", err)
+	return newProviderByName("anthropic", "", sysPrompt)
 }
 
 // newProviderByName constructs a provider by short name. An empty model
@@ -370,9 +505,10 @@ func ProviderKind(p provider.Provider) string {
 // summarizeSession asks the active provider for a one-paragraph recap of
 // the conversation plus 3–5 tags, used as the body of the session file
 // saved at shutdown. Bounded transcript length so a long session doesn't
-// itself blow up the summarizer. Failures degrade to a placeholder rather
-// than aborting shutdown.
-func summarizeSession(ctx context.Context, p provider.Provider, history []api.Message) (string, []string) {
+// itself blow up the summarizer. The error is returned rather than folded
+// into the summary so the caller can report it without persisting the
+// (often multi-line) SDK message.
+func summarizeSession(ctx context.Context, p provider.Provider, history []api.Message) (string, []string, error) {
 	transcript := api.RenderTranscript(history)
 	const maxTranscript = 50_000
 	if len(transcript) > maxTranscript {
@@ -398,7 +534,7 @@ Transcript follows:
 		Content: []api.Block{{Type: api.BlockText, Text: instruction + transcript}},
 	}}, nil)
 	if err != nil {
-		return fmt.Sprintf("(summarization failed: %v)", err), nil
+		return "", nil, err
 	}
 
 	var text strings.Builder
@@ -407,7 +543,46 @@ Transcript follows:
 			text.WriteString(b.Text)
 		}
 	}
-	return parseSummaryAndTags(text.String())
+	if strings.TrimSpace(text.String()) == "" {
+		return "", nil, errors.New("empty response")
+	}
+	summary, tags := parseSummaryAndTags(text.String())
+	return summary, tags, nil
+}
+
+// summarizeAndStore asks p for a recap of history and stores it as the
+// session-summary entry. The bool reports whether anything was written.
+//
+// A failed summary call (that the user didn't cancel) still stores a
+// "(no summary)" placeholder: the conversation happened, and losing the whole
+// session file because one API call failed is worse than an untitled entry.
+// Cancellation is different — the user chose to skip, so keep the file clean
+// and store nothing. Either way the caller gets the original error to report.
+func summarizeAndStore(ctx context.Context, mem *memory.SessionFiles, p provider.Provider, history []api.Message) (bool, error) {
+	if len(history) == 0 {
+		return false, nil
+	}
+	summary, tags, err := summarizeSession(ctx, p, history)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return false, err
+		}
+		if saveErr := mem.Save(context.Background(), memory.Entry{
+			Kind:    memory.KindSessionSummary,
+			Content: "(no summary)",
+		}); saveErr != nil {
+			return false, saveErr
+		}
+		return true, err
+	}
+	if err := mem.Save(ctx, memory.Entry{
+		Kind:    memory.KindSessionSummary,
+		Content: summary,
+		Tags:    tags,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // parseSummaryAndTags extracts a "<summary>\n\nTAGS: a, b, c" shape from

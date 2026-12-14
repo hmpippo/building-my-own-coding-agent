@@ -1,0 +1,369 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/betta-tech/byo-coding-agent/internal/memory"
+	"github.com/betta-tech/byo-coding-agent/internal/provider"
+)
+
+// ctxErrProvider returns the context's error instead of a response, so tests
+// can simulate the user cancelling the shutdown summary.
+type ctxErrProvider struct{}
+
+func (ctxErrProvider) Send(ctx context.Context, _ []api.Message, _ []api.ToolDef) (api.Response, error) {
+	return api.Response{}, ctx.Err()
+}
+func (ctxErrProvider) Model() string   { return "ctx-error" }
+func (ctxErrProvider) SetModel(string) {}
+
+func newTestMemory(t *testing.T) (*memory.SessionFiles, string) {
+	t.Helper()
+	root := t.TempDir()
+	mem, err := memory.NewSessionFiles(root)
+	if err != nil {
+		t.Fatalf("NewSessionFiles: %v", err)
+	}
+	return mem, root
+}
+
+// readOnlySession returns the contents of the single session file written by
+// Close, failing when Close produced no file at all.
+func readOnlySession(t *testing.T, root string) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(root, "sessions", "*.md"))
+	if err != nil {
+		t.Fatalf("glob sessions: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("session files = %v, want exactly 1", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+	return string(data)
+}
+
+func TestSummarizeAndStore(t *testing.T) {
+	history := []api.Message{
+		{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "fix the quit hook"}}},
+		{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "on it"}}},
+	}
+
+	t.Run("success writes the summary", func(t *testing.T) {
+		mem, root := newTestMemory(t)
+		p := provider.NewMockProvider(api.Response{
+			StopReason: api.StopEndTurn,
+			Content:    []api.Block{{Type: api.BlockText, Text: "Fixed the quit hook.\n\nTAGS: harness, memory"}},
+		})
+		stored, err := summarizeAndStore(context.Background(), mem, p, history)
+		if err != nil || !stored {
+			t.Fatalf("stored=%v err=%v, want true/nil", stored, err)
+		}
+		if err := mem.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		body := readOnlySession(t, root)
+		if !strings.Contains(body, "Fixed the quit hook.") {
+			t.Errorf("session missing summary:\n%s", body)
+		}
+		if !strings.Contains(body, "tags: harness, memory") {
+			t.Errorf("session missing tags:\n%s", body)
+		}
+	})
+
+	t.Run("no messages writes nothing", func(t *testing.T) {
+		mem, root := newTestMemory(t)
+		stored, err := summarizeAndStore(context.Background(), mem, ctxErrProvider{}, nil)
+		if err != nil || stored {
+			t.Fatalf("stored=%v err=%v, want false/nil", stored, err)
+		}
+		_ = mem.Close()
+		files, _ := filepath.Glob(filepath.Join(root, "sessions", "*.md"))
+		if len(files) != 0 {
+			t.Fatalf("session files = %v, want none", files)
+		}
+	})
+
+	t.Run("failure still persists the session", func(t *testing.T) {
+		mem, root := newTestMemory(t)
+		p := &provider.MockProvider{Err: errors.New("boom")}
+		stored, err := summarizeAndStore(context.Background(), mem, p, history)
+		if err == nil {
+			t.Fatal("want the provider error back")
+		}
+		if !stored {
+			t.Fatal("a failed summary should still write the session file")
+		}
+		if err := mem.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		body := readOnlySession(t, root)
+		if !strings.Contains(body, "(no summary)") {
+			t.Errorf("session missing placeholder header:\n%s", body)
+		}
+	})
+
+	t.Run("cancel writes nothing", func(t *testing.T) {
+		mem, root := newTestMemory(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		stored, err := summarizeAndStore(ctx, mem, ctxErrProvider{}, history)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if stored {
+			t.Fatal("a skipped summary should not write a placeholder")
+		}
+		_ = mem.Close()
+		files, _ := filepath.Glob(filepath.Join(root, "sessions", "*.md"))
+		if len(files) != 0 {
+			t.Fatalf("session files = %v, want none", files)
+		}
+	})
+}
+
+func TestParseStartupFlags(t *testing.T) {
+	getenv := func(vars map[string]string) func(string) string {
+		return func(name string) string { return vars[name] }
+	}
+
+	cases := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		want    startupConfig
+		wantErr bool
+	}{
+		{
+			name: "defaults",
+			want: startupConfig{provider: "anthropic"},
+		},
+		{
+			name: "env vars",
+			env:  map[string]string{"LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-5", "HARNESS_DEBUG": "yes"},
+			want: startupConfig{provider: "openai", model: "gpt-5", debug: true},
+		},
+		{
+			name: "flags beat env",
+			args: []string{"--provider", "openrouter", "--model", "openrouter/free", "--debug"},
+			env:  map[string]string{"LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-5"},
+			want: startupConfig{provider: "openrouter", model: "openrouter/free", debug: true, providerExplicit: true},
+		},
+		{
+			name: "single dash is accepted",
+			args: []string{"-provider", "mlx"},
+			want: startupConfig{provider: "mlx", providerExplicit: true},
+		},
+		{
+			name:    "positional args are rejected",
+			args:    []string{"prompt text"},
+			wantErr: true,
+		},
+		{
+			name:    "unknown flags are rejected",
+			args:    []string{"--nope"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseStartupFlags(tc.args, getenv(tc.env))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseStartupFlags: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("config = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLastAssistantText(t *testing.T) {
+	msgs := []api.Message{
+		{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "hi"}}},
+		// A tool-only assistant turn must not be copyable: it has no prose.
+		{Role: api.RoleAssistant, Content: []api.Block{
+			{Type: api.BlockToolUse, ToolUseID: "t1", ToolName: "bash", ToolInput: `{"cmd":"ls"}`},
+		}},
+		{Role: api.RoleUser, Content: []api.Block{
+			{Type: api.BlockToolResult, ToolUseID: "t1", ToolResult: "ok"},
+		}},
+		{Role: api.RoleAssistant, Content: []api.Block{
+			{Type: api.BlockText, Text: "first line"},
+			{Type: api.BlockText, Text: "second line"},
+		}},
+		{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "newest"}}},
+	}
+
+	cases := []struct {
+		n       int
+		want    string
+		wantErr bool
+	}{
+		{n: 1, want: "newest"},
+		{n: 2, want: "first line\nsecond line"},
+		{n: 3, wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := lastAssistantText(msgs, tc.n)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("n=%d: want error, got %q", tc.n, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("n=%d: %v", tc.n, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("n=%d: got %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
+
+func TestParseSummaryAndTags(t *testing.T) {
+	cases := []struct {
+		name        string
+		text        string
+		wantSummary string
+		wantTags    []string
+	}{
+		{
+			name:        "summary and tags",
+			text:        "We fixed the quit summary.\n\nTAGS: harness, memory, Providers",
+			wantSummary: "We fixed the quit summary.",
+			wantTags:    []string{"harness", "memory", "providers"},
+		},
+		{
+			name:        "no tags line",
+			text:        "  just a summary  ",
+			wantSummary: "just a summary",
+		},
+		{
+			name:        "tags line with blank entries",
+			text:        "a summary\nTAGS: one, ,two,",
+			wantSummary: "a summary",
+			wantTags:    []string{"one", "two"},
+		},
+		{
+			name:        "empty text",
+			text:        "",
+			wantSummary: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotSummary, gotTags := parseSummaryAndTags(tc.text)
+			if gotSummary != tc.wantSummary {
+				t.Errorf("summary = %q, want %q", gotSummary, tc.wantSummary)
+			}
+			if !reflect.DeepEqual(gotTags, tc.wantTags) {
+				t.Errorf("tags = %#v, want %#v", gotTags, tc.wantTags)
+			}
+		})
+	}
+}
+
+// TestSummarizeSessionUsesActiveProvider is the regression guard for the
+// quit summary being pinned to the startup provider: the transcript and the
+// parsed tags must round-trip through whatever Provider is passed in.
+func TestSummarizeSessionUsesActiveProvider(t *testing.T) {
+	p := provider.NewMockProvider(api.Response{
+		StopReason: api.StopEndTurn,
+		Content: []api.Block{{
+			Type: api.BlockText,
+			Text: "Fixed the shutdown summary.\n\nTAGS: harness, memory, providers",
+		}},
+	})
+	history := []api.Message{
+		{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "fix the quit hook"}}},
+		{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "on it"}}},
+	}
+
+	summary, tags, err := summarizeSession(context.Background(), p, history)
+	if err != nil {
+		t.Fatalf("summarizeSession: %v", err)
+	}
+	if summary != "Fixed the shutdown summary." {
+		t.Errorf("summary = %q", summary)
+	}
+	if want := []string{"harness", "memory", "providers"}; !reflect.DeepEqual(tags, want) {
+		t.Errorf("tags = %#v, want %#v", tags, want)
+	}
+
+	sent := p.LastSent()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(sent))
+	}
+	prompt := sent[0].Content[0].Text
+	if !strings.Contains(prompt, "fix the quit hook") || !strings.Contains(prompt, "on it") {
+		t.Errorf("prompt missing transcript:\n%s", prompt)
+	}
+}
+
+func TestSummarizeSessionTruncatesLongTranscript(t *testing.T) {
+	p := provider.NewMockProvider(api.Response{
+		StopReason: api.StopEndTurn,
+		Content:    []api.Block{{Type: api.BlockText, Text: "ok\nTAGS: long"}},
+	})
+	history := []api.Message{{
+		Role:    api.RoleUser,
+		Content: []api.Block{{Type: api.BlockText, Text: strings.Repeat("x", 60_000)}},
+	}}
+
+	if _, _, err := summarizeSession(context.Background(), p, history); err != nil {
+		t.Fatalf("summarizeSession: %v", err)
+	}
+	prompt := p.LastSent()[0].Content[0].Text
+	if !strings.Contains(prompt, "[...truncated...]") {
+		t.Errorf("expected truncation marker in prompt")
+	}
+	if len(prompt) > 51_000 {
+		t.Errorf("prompt not bounded: %d bytes", len(prompt))
+	}
+}
+
+func TestSummarizeSessionProviderError(t *testing.T) {
+	p := &provider.MockProvider{Err: errors.New("no credentials")}
+	history := []api.Message{
+		{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "hi"}}},
+	}
+
+	summary, tags, err := summarizeSession(context.Background(), p, history)
+	if err == nil || !strings.Contains(err.Error(), "no credentials") {
+		t.Fatalf("err = %v, want credentials failure", err)
+	}
+	if summary != "" || tags != nil {
+		t.Errorf("summary/tags = %q/%#v, want empty on error", summary, tags)
+	}
+}
+
+func TestSummarizeSessionEmptyResponse(t *testing.T) {
+	// No canned responses: the mock falls through to an empty end_turn.
+	p := provider.NewMockProvider()
+	history := []api.Message{
+		{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "hi"}}},
+	}
+
+	if _, _, err := summarizeSession(context.Background(), p, history); err == nil {
+		t.Fatal("expected an error for an empty response")
+	}
+}

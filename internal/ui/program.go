@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -40,6 +41,17 @@ const (
 // up in main, so the program doesn't need to know about commands or agents.
 type AgentRunner func(ctx context.Context, input string) error
 
+// ShutdownFunc runs once as the TUI quits — summarized sessions, flushed
+// drafts, anything that would otherwise run after program.Run() returns and
+// leave the user staring at a restored terminal. The program shows a spinner
+// while it runs and lets ctrl-c/ctrl-d skip it. nil means quit immediately.
+type ShutdownFunc func(ctx context.Context) error
+
+// shutdownTimeout bounds ShutdownFunc. This runs while the user is trying to
+// leave, so it is much shorter than any normal provider timeout; cancel and
+// move on rather than make quitting feel broken.
+const shutdownTimeout = 20 * time.Second
+
 // ── messages ──────────────────────────────────────────────────────────────
 
 // AppendMsg appends text to the scrollback. Sent by the stdout-pipe forwarder.
@@ -66,6 +78,26 @@ type DebugRefreshMsg struct{}
 // should recompute viewport heights. Sent by the /debug slash command.
 type DebugToggleMsg struct{}
 
+// QuitRequestMsg asks the program to run its ShutdownFunc and then exit.
+// ctrl-c/ctrl-d and /exit send it.
+type QuitRequestMsg struct {
+	// FromCommand bypasses the "only summarize while idle" guard. Slash
+	// commands (including /exit) are dispatched through the same input path
+	// as model turns, so the harness is in stateRunning while the command
+	// itself runs — even though no model turn is in flight and the message
+	// slice is not being mutated. Without this, /exit would always take the
+	// immediate-quit path and silently skip the summary.
+	FromCommand bool
+}
+
+// MouseModeMsg turns terminal mouse reporting on or off at runtime. It is off
+// by default so drag-select and copy behave like ordinary terminal text; /mouse
+// on re-enables click-to-select in the debug panel.
+type MouseModeMsg struct{ Enabled bool }
+
+// shutdownDoneMsg carries the ShutdownFunc result back into Update.
+type shutdownDoneMsg struct{ err error }
+
 // MCPStatusMsg reports progress while MCP servers are being connected in
 // the background at startup. The TUI shows a "loading…" line above the
 // input box until ProgressDone arrives.
@@ -90,11 +122,13 @@ const (
 	stateIdle modelState = iota
 	stateRunning
 	stateAwaitingApproval
+	stateSummarizing
 )
 
 type harness struct {
 	runner    AgentRunner
 	usageFunc UsageFunc
+	shutdown  ShutdownFunc
 
 	width, height int
 
@@ -109,6 +143,17 @@ type harness struct {
 	approvalReply  chan bool
 	followBottom   bool // auto-scroll viewport to bottom on new content
 
+	// shutdown bookkeeping. shutdownCancel aborts the provider call when the
+	// user presses ctrl-c/ctrl-d a second time (or when it finishes).
+	shutdownCancel context.CancelFunc
+
+	// Input history, navigated with ↑/↓ and ctrl-p/ctrl-n. histIdx is -1
+	// when not browsing; histDraft stashes whatever was typed before the
+	// user started walking the list so ↓ can restore it.
+	history   []string
+	histIdx   int
+	histDraft string
+
 	// debug-panel interaction state
 	debugFocus    bool      // Tab moves focus between input and debug panel
 	debugMode     debugMode // list (overview) or detail (one event's payload)
@@ -121,7 +166,7 @@ type harness struct {
 	// has already redirected os.Stdout into the alt-screen pipe and
 	// TermWidth() comes back as zero.
 	shineCol    int
-	shineTick   int  // frame counter; eased into shineCol each frame
+	shineTick   int // frame counter; eased into shineCol each frame
 	shineDone   bool
 	bannerEnd   int
 	bannerWidth int
@@ -148,7 +193,7 @@ const (
 	debugDetail                  // one event's payload, scrollable
 )
 
-func newHarness(runner AgentRunner, usageFunc UsageFunc, banner string) harness {
+func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, banner string) harness {
 	ti := textinput.New()
 	ti.Prompt = "❯ "
 	ti.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("36")).Bold(true)
@@ -167,10 +212,14 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, banner string) harness 
 
 	m := harness{
 		runner:       runner,
+		usageFunc:    usageFunc,
+		shutdown:     shutdown,
 		input:        ti,
 		viewport:     vp,
 		debugView:    dv,
 		spinner:      sp,
+		history:      loadHistory(),
+		histIdx:      -1,
 		followBottom: true,
 		// shineCol starts off-screen left so the very first frame shows
 		// the banner with no highlight visible — the streak slides in
@@ -191,16 +240,17 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, banner string) harness 
 // to the alt-screen pipe — once the redirect happens TermWidth() reports
 // zero, which is too late for the banner animation to detect "this
 // terminal can render the wide wordmark."
-func NewProgram(runner AgentRunner, usageFunc UsageFunc) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc) *tea.Program {
 	width := TermWidth()
 	banner := BannerText(width)
-	m := newHarness(runner, usageFunc, banner)
-	m.usageFunc = usageFunc
+	m := newHarness(runner, usageFunc, shutdown, banner)
 	m.bannerWidth = width
+	// No WithMouseAllMotion: enabling mouse reporting makes the terminal
+	// swallow drag-select, which is how users copy text. `/mouse on` enables
+	// cell motion at runtime for click-to-select in the debug panel.
 	return tea.NewProgram(
 		m,
 		tea.WithAltScreen(),
-		tea.WithMouseAllMotion(),
 	)
 }
 
@@ -328,7 +378,46 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.mouseSelect(msg), nil
 
+	case QuitRequestMsg:
+		return m.beginShutdown(msg.FromCommand)
+
+	case shutdownDoneMsg:
+		if m.shutdownCancel != nil {
+			m.shutdownCancel()
+			m.shutdownCancel = nil
+		}
+		m.state = stateIdle
+		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
+			// Runs while the alt-screen is still up, so the failure is
+			// visible for the last frame; main repeats one line after the
+			// terminal is restored.
+			m.output.WriteString(Dimmed(fmt.Sprintf("  ↳ summary: %v", msg.err)) + "\n")
+			m.setConversationContent()
+			m.viewport.GotoBottom()
+		}
+		return m, tea.Quit
+
+	case MouseModeMsg:
+		if msg.Enabled {
+			return m, tea.EnableMouseCellMotion
+		}
+		return m, tea.DisableMouse
+
 	case tea.KeyMsg:
+		if m.state == stateSummarizing {
+			// Second interrupt skips the shutdown call. Other keys are
+			// discarded so the input box can't accept a half-turn on the
+			// way out.
+			switch msg.Type {
+			case tea.KeyCtrlC, tea.KeyCtrlD, tea.KeyEsc:
+				if m.shutdownCancel != nil {
+					m.shutdownCancel()
+					m.shutdownCancel = nil
+				}
+				return m, tea.Quit
+			}
+			return m, nil
+		}
 		if m.state == stateAwaitingApproval {
 			return m.updateApproval(msg)
 		}
@@ -352,6 +441,13 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentDoneMsg:
+		// /exit is a runner command, so its completion message can land
+		// after QuitRequestMsg has already moved us to stateSummarizing.
+		// Resetting to idle there would stop the spinner and make the
+		// shutdown look (and behave) like a normal turn ending.
+		if m.state == stateSummarizing {
+			return m, nil
+		}
 		m.state = stateIdle
 		if msg.err != nil {
 			m.output.WriteString(Dimmed(fmt.Sprintf("error: %v", msg.err)) + "\n")
@@ -405,10 +501,10 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, shineTickCmd()
 
 	case spinner.TickMsg:
-		// Keep ticking while either the agent is mid-call or MCP is still
-		// connecting in the background. Otherwise the spinner pauses on
-		// its current frame.
-		if m.state != stateRunning && !m.mcpLoading {
+		// Keep ticking while the agent is mid-call, the shutdown summary is
+		// running, or MCP is still connecting in the background. Otherwise
+		// the spinner pauses on its current frame.
+		if m.state != stateRunning && m.state != stateSummarizing && !m.mcpLoading {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -443,13 +539,25 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 		m.followBottom = true
 		m.input.SetValue("")
+		m.rememberInput(text)
 		m.state = stateRunning
 		// Kick the spinner alongside the agent run so it animates while
 		// we wait. The TickMsg handler self-perpetuates while running.
 		return m, tea.Batch(m.runOnce(text), m.spinner.Tick)
 
-	case tea.KeyCtrlD, tea.KeyCtrlC:
-		return m, tea.Quit
+	case tea.KeyCtrlC, tea.KeyCtrlD:
+		// Both quit keys run the shutdown summary when the agent is idle.
+		// beginShutdown is the gate: it falls back to an immediate quit while
+		// a turn is in flight (summarizing a live message slice would race)
+		// and a second ctrl-c/ctrl-d skips a summary already running. People
+		// reach for ctrl-c out of habit; it shouldn't silently drop memory.
+		return m.beginShutdown(false)
+
+	case tea.KeyUp, tea.KeyCtrlP:
+		return m.historyBack()
+
+	case tea.KeyDown, tea.KeyCtrlN:
+		return m.historyForward()
 
 	case tea.KeyPgUp, tea.KeyPgDown, tea.KeyHome, tea.KeyEnd:
 		var cmd tea.Cmd
@@ -511,6 +619,84 @@ func (m harness) runOnce(text string) tea.Cmd {
 		err := m.runner(context.Background(), text)
 		return agentDoneMsg{err: err}
 	}
+}
+
+// beginShutdown starts the ShutdownFunc (if any) and switches the status
+// line to a spinner. With no callback there is nothing to wait for, so it
+// quits immediately. Quitting mid-turn skips the callback (force=false): the
+// agent is still mutating its message slice, and summarizing it from a
+// second goroutine would race. A turn the user abandoned isn't worth
+// remembering. force=true is for /exit, where the "running" state is just
+// the command dispatcher and no turn is in flight.
+func (m harness) beginShutdown(force bool) (tea.Model, tea.Cmd) {
+	if m.shutdown == nil {
+		return m, tea.Quit
+	}
+	if m.state == stateSummarizing {
+		// /exit sent twice must not start two summaries.
+		return m, tea.Quit
+	}
+	if !force && m.state != stateIdle {
+		return m, tea.Quit
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	m.shutdownCancel = cancel
+	m.state = stateSummarizing
+	m.input.Blur()
+	return m, tea.Batch(runShutdownCmd(ctx, m.shutdown), m.spinner.Tick)
+}
+
+func runShutdownCmd(ctx context.Context, fn ShutdownFunc) tea.Cmd {
+	return func() tea.Msg {
+		return shutdownDoneMsg{err: fn(ctx)}
+	}
+}
+
+// historyBack moves one step into the past. The first press stashes the
+// current text so historyForward can put it back — the same model as the
+// standalone input loop in input.go.
+func (m harness) historyBack() (tea.Model, tea.Cmd) {
+	if len(m.history) == 0 {
+		return m, nil
+	}
+	if m.histIdx == -1 {
+		m.histDraft = m.input.Value()
+		m.histIdx = 0
+	} else if m.histIdx < len(m.history)-1 {
+		m.histIdx++
+	}
+	m.input.SetValue(m.history[len(m.history)-1-m.histIdx])
+	m.input.CursorEnd()
+	return m, nil
+}
+
+// historyForward walks back toward the draft; at the newest entry it restores
+// whatever was typed before navigation started.
+func (m harness) historyForward() (tea.Model, tea.Cmd) {
+	if m.histIdx == -1 {
+		return m, nil
+	}
+	if m.histIdx == 0 {
+		m.histIdx = -1
+		m.input.SetValue(m.histDraft)
+	} else {
+		m.histIdx--
+		m.input.SetValue(m.history[len(m.history)-1-m.histIdx])
+	}
+	m.input.CursorEnd()
+	return m, nil
+}
+
+// rememberInput appends a submitted line to history. Consecutive duplicates
+// are skipped so holding enter on the same prompt doesn't fill the file.
+func (m *harness) rememberInput(text string) {
+	m.histIdx = -1
+	m.histDraft = ""
+	if len(m.history) > 0 && m.history[len(m.history)-1] == text {
+		return
+	}
+	m.history = append(m.history, text)
+	appendHistory(text)
 }
 
 // layout recomputes viewport widths/heights from the current window size.
@@ -778,8 +964,8 @@ func (m *harness) moveSelection(delta int) {
 // lands on an event row, focuses the panel and selects that event.
 func (m harness) mouseSelect(msg tea.MouseMsg) tea.Model {
 	// Compute the y-range of the debug panel inside the alt-screen.
-	debugTop := m.viewport.Height + 1                  // +1 for the panel's top border row
-	debugBottom := debugTop + (debugPanelHeight - 2)   // -2 for top+bottom border
+	debugTop := m.viewport.Height + 1                // +1 for the panel's top border row
+	debugBottom := debugTop + (debugPanelHeight - 2) // -2 for top+bottom border
 	if msg.Y < debugTop || msg.Y >= debugBottom {
 		return m
 	}
@@ -1112,6 +1298,8 @@ func (m harness) inputArea() string {
 	switch {
 	case m.state == stateRunning:
 		statusLine = "  " + m.spinner.View() + " " + Dimmed("thinking..."+activeSubagentSummary())
+	case m.state == stateSummarizing:
+		statusLine = "  " + m.spinner.View() + " " + Dimmed("summarizing session... (ctrl-c to skip)")
 	case m.mcpLoading:
 		statusLine = "  " + m.spinner.View() + " " + Dimmed(m.mcpStatusText())
 	case m.state == stateIdle:
@@ -1148,6 +1336,9 @@ func plural(n int) string {
 // hintText returns the keymap hint shown under the input box. Changes with
 // the active focus so the user always sees which keys are live.
 func (m harness) hintText() string {
+	if m.state == stateSummarizing {
+		return "  quitting · ctrl-c/ctrl-d: skip summary and exit"
+	}
 	if m.debugFocus {
 		if m.debugMode == debugDetail {
 			return "  debug · esc: back · pgup/pgdn: scroll · tab: input · ctrl-d: exit"
@@ -1155,9 +1346,9 @@ func (m harness) hintText() string {
 		return "  debug · ↑/↓ home/end: select · enter: detail · esc/tab: input · ctrl-d: exit"
 	}
 	if debug.Enabled() {
-		return "  enter: send · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
+		return "  enter: send · ↑/↓: history · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
 	}
-	return "  enter: send · pgup/pgdn: scroll · ctrl-d: exit"
+	return "  enter: send · ↑/↓: history · pgup/pgdn: scroll · ctrl-d: exit"
 }
 
 // usageStatus formats the session's cumulative token usage for the status

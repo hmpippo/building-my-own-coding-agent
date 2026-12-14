@@ -180,7 +180,7 @@ func historyPath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".bettatech_harness_history")
+	return filepath.Join(home, ".alexcode_harness_history")
 }
 
 func loadHistory() []string {
