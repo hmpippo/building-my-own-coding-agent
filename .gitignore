@@ -7,6 +7,7 @@
 
 # /save output when no path is given — one conversation per working directory.
 .harness_session.json
+.harness_compaction.log
 
 # Local MCP server config — may contain auth tokens. Track mcp.example.json instead.
 mcp.json

@@ -181,7 +181,11 @@ func main() {
 	// human-authored; the memory preamble is summaries the agent itself
 	// wrote in previous sessions. They compose: human guidance + agent
 	// experience.
-	activeSysPrompt = systemPrompt + loadAgentsContext()
+	// activeSysPrompt = systemPrompt + loadAgentsContext()
+
+	// !!! Temporarily disable agent context for local testing of the harness without AGENTS.md or memory. 
+	// The harness is designed to work without either, but the system prompt is more useful with them. 
+	activeSysPrompt = systemPrompt
 
 	mem, memErr := memory.NewSessionFiles(".harness")
 	if memErr != nil {
@@ -254,7 +258,7 @@ func main() {
 	registerSubagents(llm)
 
 	rootAgent = agent.New(llm, activeSysPrompt, tool.Default)
-	rootAgent.Compactor = compact.NoCompaction{}
+	rootAgent.Compactor = compact.WithLogging(&compact.Summarize{Provider: rootAgent.Provider, Threshold: 16, KeepRecent: 4}, ".harness_compaction.log")
 	rootAgent.MaxTurns = 50
 
 	// shutdown runs from the TUI's quit sequence: ctrl-c, ctrl-d, or /exit
