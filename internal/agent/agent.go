@@ -21,15 +21,15 @@ import (
 // strategy, and a slice of messages. The same struct serves the root REPL
 // and any subagents.
 type Agent struct {
-	Name      string                     // shown in the spinner label; "" for root
-	Provider  provider.Provider          //
-	Tools     *tool.Registry             // curated registry for this agent
-	Compactor compact.CompactionStrategy //
-	System    string                     // system prompt
-	MaxTurns  int                        // hard cap on tool-use iterations
-	Verbose   bool                       // print compaction before/after
-	LogPrefix string                     // prefix for tool-call log lines
-	Quiet     bool                       // suppress assistant-text printing (set for subagents)
+	Name      string                           // shown in the spinner label; "" for root
+	Provider  provider.Provider                //
+	Tools     *tool.Registry                   // curated registry for this agent
+	Compactor compact.CompactionStrategy       //
+	System    string                           // system prompt
+	MaxTurns  int                              // hard cap on tool-use iterations
+	Verbose   bool                             // print compaction before/after
+	LogPrefix string                           // prefix for tool-call log lines
+	Quiet     bool                             // suppress assistant-text printing (set for subagents)
 	Confirm   func(prompt, detail string) bool // nil = auto-approve every tool call. detail is optional long-form (e.g. a diff)
 
 	messages []api.Message
@@ -65,7 +65,20 @@ func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
 		Role:    api.RoleUser,
 		Content: []api.Block{{Type: api.BlockText, Text: prompt}},
 	})
-	return a.loop(ctx)
+	text, err := a.loop(ctx)
+	if err != nil && ctx.Err() != nil {
+		// The user interrupted the turn. If it ended on a user message (the
+		// prompt itself, or a tool-result message after a cancelled provider
+		// call), append a synthetic assistant reply so the next Send starts
+		// with a valid alternating history.
+		if n := len(a.messages); n > 0 && a.messages[n-1].Role == api.RoleUser {
+			a.messages = append(a.messages, api.Message{
+				Role:    api.RoleAssistant,
+				Content: []api.Block{{Type: api.BlockText, Text: "[request interrupted by user]"}},
+			})
+		}
+	}
+	return text, err
 }
 
 func (a *Agent) loop(ctx context.Context) (string, error) {

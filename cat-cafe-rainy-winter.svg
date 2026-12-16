@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7e91a1"/>
+      <stop offset="1" stop-color="#bcc7c9"/>
+    </linearGradient>
+    <linearGradient id="cafe" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8d4f31"/>
+      <stop offset="1" stop-color="#3f2a24"/>
+    </linearGradient>
+    <linearGradient id="table" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a86b43"/>
+      <stop offset="1" stop-color="#573726"/>
+    </linearGradient>
+    <radialGradient id="windowGlow">
+      <stop offset="0" stop-color="#ffd99a" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ffd99a" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="2"/></filter>
+  </defs>
+
+  <rect width="1024" height="1024" fill="#3f2a24"/>
+  <rect x="62" y="70" width="900" height="586" rx="18" fill="url(#sky)" stroke="#2d2925" stroke-width="18"/>
+  <rect x="76" y="84" width="872" height="558" fill="#9daaad" opacity=".5"/>
+
+  <!-- Snowy street and trees -->
+  <rect x="76" y="500" width="872" height="142" fill="#dce1df"/>
+  <path d="M76 535 Q170 500 270 530 T470 520 T690 535 T948 518 V642 H76Z" fill="#f4f3ed"/>
+  <g fill="#66756f">
+    <path d="M150 510l34-112 34 112z"/>
+    <path d="M198 510l43-142 43 142z"/>
+    <path d="M746 515l38-128 38 128z"/>
+  </g>
+  <g fill="#edf0ec" opacity=".9">
+    <path d="M184 399l-34 112h68z"/>
+    <path d="M241 368l-43 142h86z"/>
+    <path d="M784 387l-38 128h76z"/>
+  </g>
+
+  <!-- Café interior behind window -->
+  <circle cx="738" cy="337" r="230" fill="url(#windowGlow)" filter="url(#blur)"/>
+  <g opacity=".72">
+    <rect x="132" y="118" width="96" height="40" rx="20" fill="#f7c86e"/>
+    <rect x="796" y="118" width="96" height="40" rx="20" fill="#f7c86e"/>
+    <circle cx="180" cy="138" r="28" fill="#ffe0a3" filter="url(#soft)"/>
+    <circle cx="844" cy="138" r="28" fill="#ffe0a3" filter="url(#soft)"/>
+  </g>
+  <g fill="#d09252" opacity=".45">
+    <rect x="110" y="190" width="38" height="220" rx="19"/>
+    <rect x="876" y="190" width="38" height="220" rx="19"/>
+  </g>
+
+  <!-- Rain on window -->
+  <g stroke="#e9f4f4" stroke-width="4" stroke-linecap="round" opacity=".72">
+    <path d="M145 120l-18 82m74-50l-24 112m90-125l-20 94m68-83l-28 132m83-150l-31 150m90-123l-25 104m101-136l-29 128m85-112l-20 92m84-123l-30 118m86-100l-24 110m73-129l-18 92"/>
+    <path d="M118 280l-16 73m95-38l-19 86m123-70l-18 84m112-101l-21 102m125-82l-15 68m114-96l-20 95m99-57l-17 78m85-90l-19 88"/>
+  </g>
+  <g fill="#edf7f6" opacity=".75">
+    <circle cx="174" cy="222" r="5"/><circle cx="289" cy="306" r="4"/>
+    <circle cx="414" cy="177" r="5"/><circle cx="566" cy="265" r="4"/>
+    <circle cx="681" cy="168" r="5"/><circle cx="826" cy="304" r="4"/>
+  </g>
+
+  <!-- Café counter and warm wall -->
+  <rect x="62" y="642" width="900" height="382" fill="url(#cafe)"/>
+  <rect x="62" y="642" width="900" height="32" fill="#2e2521"/>
+  <path d="M62 674h900v350H62z" fill="#654131" opacity=".25"/>
+  <g fill="#b78355" opacity=".55">
+    <rect x="88" y="730" width="150" height="14" rx="7"/>
+    <rect x="786" y="730" width="150" height="14" rx="7"/>
+  </g>
+
+  <!-- Table -->
+  <ellipse cx="512" cy="745" rx="354" ry="70" fill="#30231e" opacity=".45"/>
+  <ellipse cx="512" cy="718" rx="365" ry="82" fill="url(#table)" stroke="#4a3024" stroke-width="12"/>
+  <ellipse cx="512" cy="698" rx="350" ry="59" fill="#bd8251" opacity=".72"/>
+  <path d="M480 774h64l34 250H446z" fill="#3e2c23"/>
+  <ellipse cx="512" cy="1020" rx="178" ry="38" fill="#30231e"/>
+
+  <!-- Mug -->
+  <ellipse cx="757" cy="681" rx="58" ry="16" fill="#39251f" opacity=".5"/>
+  <path d="M704 600h106v84c0 32-24 53-53 53s-53-21-53-53z" fill="#f1dfbc" stroke="#b58a5d" stroke-width="8"/>
+  <ellipse cx="757" cy="601" rx="53" ry="17" fill="#6c3e27"/>
+  <ellipse cx="757" cy="601" rx="40" ry="10" fill="#9a6340"/>
+  <path d="M808 615c43-5 55 66 3 75" fill="none" stroke="#f1dfbc" stroke-width="14"/>
+  <g fill="#f7e6c8" opacity=".7">
+    <path d="M735 587c-18-28 19-42 4-73" fill="none" stroke="#f7e6c8" stroke-width="7" stroke-linecap="round"/>
+    <path d="M770 586c-16-26 22-42 5-72" fill="none" stroke="#f7e6c8" stroke-width="7" stroke-linecap="round"/>
+  </g>
+
+  <!-- Cat body -->
+  <ellipse cx="420" cy="646" rx="230" ry="116" fill="#c98b54" stroke="#70482f" stroke-width="7"/>
+  <ellipse cx="435" cy="627" rx="205" ry="91" fill="#dda96d"/>
+  <path d="M198 640c18-44 67-64 112-36" fill="none" stroke="#b66e43" stroke-width="23" stroke-linecap="round"/>
+  <path d="M233 660c7-45 42-80 86-99" fill="none" stroke="#d8a16c" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- Cat head -->
+  <path d="M515 572l-12-118 74 72c37-9 77-3 106 15l72-72-4 119c44 63 35 145-30 188-91 61-217 21-232-74-8-50 4-100 26-130z" fill="#d3a06a" stroke="#70482f" stroke-width="8"/>
+  <path d="M503 455l74 71-35 31z" fill="#b77a50"/>
+  <path d="M755 469l-70 66 42 26z" fill="#b77a50"/>
+  <path d="M621 510c38-24 84-12 107 19" fill="none" stroke="#b9784b" stroke-width="12" stroke-linecap="round"/>
+  <path d="M575 531c40-29 81-24 111 2" fill="none" stroke="#b9784b" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- Closed eyes -->
+  <path d="M538 641c35-20 69-15 88 6" fill="none" stroke="#4e392c" stroke-width="8" stroke-linecap="round"/>
+  <path d="M683 646c29-18 58-14 78 5" fill="none" stroke="#4e392c" stroke-width="8" stroke-linecap="round"/>
+  <path d="M552 648c13 10 27 13 43 10m-5-5l-6 10m116-9c12 9 25 11 39 8m-5-4l-5 9" fill="none" stroke="#80634c" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Muzzle and nose -->
+  <ellipse cx="650" cy="670" rx="66" ry="45" fill="#e8c79c"/>
+  <path d="M635 660l15-8 16 8-16 14z" fill="#7c4b48"/>
+  <path d="M650 674v13m0 0c-13 12-27 12-36 4m36-4c13 11 28 11 37 3" fill="none" stroke="#60483b" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Whiskers -->
+  <g stroke="#f4e1c4" stroke-width="4" stroke-linecap="round" opacity=".9">
+    <path d="M589 675l-104-18m108 37l-115 10m246-32l103-20m-104 39l117 10"/>
+  </g>
+
+  <!-- Blanket -->
+  <path d="M212 671c69 41 135 70 215 83 84 13 171 7 229-18 34 29 54 68 61 116H197c-8-71-4-135 15-181z" fill="#b96946" opacity=".82"/>
+  <path d="M211 705c87 50 167 69 257 76m-241-44c91 50 184 68 284 71" fill="none" stroke="#e1a87d" stroke-width="12" opacity=".68"/>
+  <path d="M230 740l22 23m49-13l22 25m54-13l20 23m68-12l20 22" stroke="#70412f" stroke-width="8" stroke-linecap="round" opacity=".55"/>
+
+  <!-- Foreground and window frame -->
+  <rect x="62" y="70" width="18" height="954" fill="#2d2925"/>
+  <rect x="944" y="70" width="18" height="954" fill="#2d2925"/>
+  <rect x="62" y="642" width="900" height="18" fill="#2d2925"/>
+  <rect x="505" y="70" width="16" height="590" fill="#2d2925" opacity=".9"/>
+
+  <!-- Snowflakes -->
+  <g fill="#fff" opacity=".82">
+    <circle cx="112" cy="348" r="7"/><circle cx="230" cy="286" r="4"/>
+    <circle cx="355" cy="421" r="6"/><circle cx="466" cy="216" r="5"/>
+    <circle cx="610" cy="360" r="7"/><circle cx="748" cy="223" r="4"/>
+    <circle cx="896" cy="404" r="6"/>
+  </g>
+</svg>

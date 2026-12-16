@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -227,6 +228,126 @@ func TestCtrlDRunsShutdownThroughProgram(t *testing.T) {
 	default:
 		t.Fatal("ctrl-d exited without running the shutdown callback")
 	}
+}
+
+func TestSubmitCreatesCancellableContext(t *testing.T) {
+	m := newHarness(func(ctx context.Context, input string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil, nil, "")
+	m.history, m.histIdx = nil, -1
+	m.input.SetValue("hello")
+
+	model, cmd := m.Update(key(tea.KeyEnter))
+	got := model.(harness)
+	if got.state != stateRunning {
+		t.Fatalf("state = %v, want stateRunning", got.state)
+	}
+	if got.runCancel == nil {
+		t.Fatal("runCancel is nil; the turn would not be cancellable")
+	}
+	got.runCancel()
+
+	var done *agentDoneMsg
+	for _, msg := range runBatchCmds(cmd) {
+		if d, ok := msg.(agentDoneMsg); ok {
+			done = &d
+		}
+	}
+	if done == nil {
+		t.Fatal("runner command produced no agentDoneMsg")
+	}
+	if !errors.Is(done.err, context.Canceled) {
+		t.Fatalf("runner err = %v, want context.Canceled", done.err)
+	}
+}
+
+func TestEscCancelsInFlightTurn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := newTestHarness()
+	m.state = stateRunning
+	m.runCancel = cancel
+
+	model, cmd := m.Update(key(tea.KeyEsc))
+	got := model.(harness)
+	if ctx.Err() == nil {
+		t.Fatal("esc did not cancel the in-flight turn context")
+	}
+	if cmd != nil {
+		t.Fatal("esc while running must not return a quit command")
+	}
+	if got.state != stateRunning || !got.runCancelled {
+		t.Fatalf("after esc: state=%v cancelled=%v, want running/cancelling", got.state, got.runCancelled)
+	}
+	if got.output.String() != "" {
+		t.Fatalf("esc should not append output immediately, got %q", got.output.String())
+	}
+
+	model, _ = got.Update(agentDoneMsg{err: context.Canceled})
+	after := model.(harness)
+	if after.state != stateIdle {
+		t.Fatalf("state = %v, want stateIdle", after.state)
+	}
+	if after.runCancel != nil || after.runCancelled {
+		t.Fatal("run cancellation state not cleared after agentDoneMsg")
+	}
+	if strings.Contains(after.output.String(), "error:") {
+		t.Fatalf("cancelled turn rendered as an error: %q", after.output.String())
+	}
+	if !strings.Contains(after.output.String(), "interrupted") {
+		t.Fatalf("cancelled turn output = %q, want interrupted notice", after.output.String())
+	}
+}
+
+func TestEscFromIdleDoesNotMarkCancelled(t *testing.T) {
+	m := newTestHarness()
+	model, _ := m.Update(key(tea.KeyEsc))
+	got := model.(harness)
+	if got.state != stateIdle || got.runCancelled {
+		t.Fatalf("esc from idle changed state: state=%v cancelled=%v", got.state, got.runCancelled)
+	}
+}
+
+func TestEscStillDeniesApproval(t *testing.T) {
+	m := newTestHarness()
+	m.state = stateAwaitingApproval
+	reply := make(chan bool, 1)
+	m.approvalReply = reply
+
+	model, _ := m.Update(key(tea.KeyEsc))
+	got := model.(harness)
+	if got.state != stateRunning {
+		t.Fatalf("state = %v, want stateRunning after denial", got.state)
+	}
+	if got.runCancelled {
+		t.Fatal("esc on approval should deny, not cancel the turn")
+	}
+	if <-reply {
+		t.Fatal("esc on approval should deny the tool call")
+	}
+}
+
+// runBatchCmds unwraps a tea.Batch command and executes each sub-command so
+// tests can inspect the resulting messages without a running program.
+func runBatchCmds(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		return []tea.Msg{msg}
+	}
+	var out []tea.Msg
+	for _, c := range batch {
+		if c == nil {
+			continue
+		}
+		if m := c(); m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func sendKey(t *testing.T, m harness, msg tea.KeyMsg) harness {

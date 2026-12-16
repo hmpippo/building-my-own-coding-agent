@@ -150,6 +150,67 @@ func TestSendPropagatesProviderError(t *testing.T) {
 	}
 }
 
+// blockingProvider blocks the first Send until its context is cancelled,
+// then succeeds on later calls. Used to exercise cancellation.
+type blockingProvider struct {
+	started chan struct{}
+	calls   int
+}
+
+func (p *blockingProvider) Send(ctx context.Context, _ []api.Message, _ []api.ToolDef) (api.Response, error) {
+	p.calls++
+	if p.calls == 1 {
+		close(p.started)
+		<-ctx.Done()
+		return api.Response{}, ctx.Err()
+	}
+	return api.Response{
+		StopReason: api.StopEndTurn,
+		Content:    []api.Block{{Type: api.BlockText, Text: "ok"}},
+	}, nil
+}
+
+func (p *blockingProvider) Model() string   { return "blocking" }
+func (p *blockingProvider) SetModel(string) {}
+
+// TestSendCancelKeepsHistoryValid verifies that cancelling mid-request
+// returns the context error and appends a synthetic assistant message so a
+// follow-up send does not leave two user messages in a row.
+func TestSendCancelKeepsHistoryValid(t *testing.T) {
+	p := &blockingProvider{started: make(chan struct{})}
+	a := newTestAgent(p)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Send(ctx, "hi")
+		done <- err
+	}()
+	<-p.started
+	cancel()
+
+	err := <-done
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Send err = %v, want context.Canceled", err)
+	}
+	msgs := a.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("messages after cancel = %d, want 2", len(msgs))
+	}
+	if msgs[1].Role != api.RoleAssistant || len(msgs[1].Content) == 0 ||
+		!strings.Contains(msgs[1].Content[0].Text, "interrupted") {
+		t.Fatalf("missing synthetic interrupted assistant message: %+v", msgs[1])
+	}
+
+	got, err := a.Send(context.Background(), "again")
+	if err != nil {
+		t.Fatalf("follow-up Send: %v", err)
+	}
+	if got != "ok" {
+		t.Errorf("follow-up got %q, want %q", got, "ok")
+	}
+}
+
 // hasToolResult scans messages for a tool_result block matching id.
 func hasToolResult(messages []api.Message, id string) bool {
 	for _, m := range messages {

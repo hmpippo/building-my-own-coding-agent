@@ -148,6 +148,13 @@ type harness struct {
 	// user presses ctrl-c/ctrl-d a second time (or when it finishes).
 	shutdownCancel context.CancelFunc
 
+	// runCancel aborts the in-flight turn's context (esc). runCancelled stays
+	// true from the esc press until agentDoneMsg arrives so the UI can show
+	// "cancelling..." and avoid starting a new turn while the old agent loop
+	// is still unwinding.
+	runCancel    context.CancelFunc
+	runCancelled bool
+
 	// Input history, navigated with ↑/↓ and ctrl-p/ctrl-n. histIdx is -1
 	// when not browsing; histDraft stashes whatever was typed before the
 	// user started walking the list so ↓ can restore it.
@@ -431,6 +438,13 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.debugFocus {
 			return m.updateDebugFocus(msg)
 		}
+		if m.state == stateRunning && msg.Type == tea.KeyEsc {
+			if m.runCancel != nil && !m.runCancelled {
+				m.runCancel()
+				m.runCancelled = true
+			}
+			return m, nil
+		}
 		return m.updateInput(msg)
 
 	case AppendMsg:
@@ -447,11 +461,25 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Resetting to idle there would stop the spinner and make the
 		// shutdown look (and behave) like a normal turn ending.
 		if m.state == stateSummarizing {
+			if m.runCancel != nil {
+				m.runCancel()
+				m.runCancel = nil
+			}
 			return m, nil
 		}
+		if m.runCancel != nil {
+			m.runCancel()
+			m.runCancel = nil
+		}
+		cancelled := m.runCancelled
+		m.runCancelled = false
 		m.state = stateIdle
 		if msg.err != nil {
-			m.output.WriteString(Dimmed(fmt.Sprintf("error: %v", msg.err)) + "\n")
+			if cancelled {
+				m.output.WriteString(Dimmed("  ↳ interrupted") + "\n")
+			} else {
+				m.output.WriteString(Dimmed(fmt.Sprintf("error: %v", msg.err)) + "\n")
+			}
 			m.setConversationContent()
 			if m.followBottom {
 				m.viewport.GotoBottom()
@@ -542,9 +570,12 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.SetValue("")
 		m.rememberInput(text)
 		m.state = stateRunning
+		ctx, cancel := context.WithCancel(context.Background())
+		m.runCancel = cancel
+		m.runCancelled = false
 		// Kick the spinner alongside the agent run so it animates while
 		// we wait. The TickMsg handler self-perpetuates while running.
-		return m, tea.Batch(m.runOnce(text), m.spinner.Tick)
+		return m, tea.Batch(m.runOnce(ctx, text), m.spinner.Tick)
 
 	case tea.KeyCtrlC, tea.KeyCtrlD:
 		// Both quit keys run the shutdown summary when the agent is idle.
@@ -615,9 +646,9 @@ func (m harness) updateApproval(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m harness) runOnce(text string) tea.Cmd {
+func (m harness) runOnce(ctx context.Context, text string) tea.Cmd {
 	return func() tea.Msg {
-		err := m.runner(context.Background(), text)
+		err := m.runner(ctx, text)
 		return agentDoneMsg{err: err}
 	}
 }
@@ -1298,7 +1329,11 @@ func (m harness) inputArea() string {
 	statusLine := ""
 	switch {
 	case m.state == stateRunning:
-		statusLine = "  " + m.spinner.View() + " " + Dimmed("thinking..."+activeSubagentSummary())
+		if m.runCancelled {
+			statusLine = "  " + m.spinner.View() + " " + Dimmed("cancelling...")
+		} else {
+			statusLine = "  " + m.spinner.View() + " " + Dimmed("thinking... · esc: cancel"+activeSubagentSummary())
+		}
 	case m.state == stateSummarizing:
 		statusLine = "  " + m.spinner.View() + " " + Dimmed("summarizing session... (ctrl-c to skip)")
 	case m.mcpLoading:
@@ -1345,6 +1380,15 @@ func (m harness) hintText() string {
 			return "  debug · esc: back · pgup/pgdn: scroll · tab: input · ctrl-d: exit"
 		}
 		return "  debug · ↑/↓ home/end: select · enter: detail · esc/tab: input · ctrl-d: exit"
+	}
+	if m.state == stateRunning {
+		if m.runCancelled {
+			return "  cancelling request... · ctrl-d: exit"
+		}
+		if debug.Enabled() {
+			return "  esc: cancel · tab: debug panel · ctrl-d: exit"
+		}
+		return "  esc: cancel · ctrl-d: exit"
 	}
 	if debug.Enabled() {
 		return "  enter: send · ↑/↓: history · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
