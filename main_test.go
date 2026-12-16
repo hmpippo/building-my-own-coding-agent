@@ -167,23 +167,33 @@ func TestParseStartupFlags(t *testing.T) {
 	}{
 		{
 			name: "defaults",
-			want: startupConfig{provider: "anthropic"},
+			want: startupConfig{provider: "anthropic", tokenBudget: defaultTokenBudget},
 		},
 		{
 			name: "env vars",
-			env:  map[string]string{"LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-5", "HARNESS_DEBUG": "yes"},
-			want: startupConfig{provider: "openai", model: "gpt-5", debug: true},
+			env:  map[string]string{"LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-5", "HARNESS_DEBUG": "yes", "HARNESS_TOKEN_BUDGET": "250000"},
+			want: startupConfig{provider: "openai", model: "gpt-5", debug: true, tokenBudget: 250_000},
 		},
 		{
 			name: "flags beat env",
 			args: []string{"--provider", "openrouter", "--model", "openrouter/free", "--debug"},
 			env:  map[string]string{"LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-5"},
-			want: startupConfig{provider: "openrouter", model: "openrouter/free", debug: true, providerExplicit: true},
+			want: startupConfig{provider: "openrouter", model: "openrouter/free", debug: true, providerExplicit: true, tokenBudget: defaultTokenBudget},
 		},
 		{
 			name: "single dash is accepted",
 			args: []string{"-provider", "mlx"},
-			want: startupConfig{provider: "mlx", providerExplicit: true},
+			want: startupConfig{provider: "mlx", providerExplicit: true, tokenBudget: defaultTokenBudget},
+		},
+		{
+			name:    "non-positive token budget is rejected",
+			env:     map[string]string{"HARNESS_TOKEN_BUDGET": "0"},
+			wantErr: true,
+		},
+		{
+			name:    "non-numeric token budget is rejected",
+			env:     map[string]string{"HARNESS_TOKEN_BUDGET": "lots"},
+			wantErr: true,
 		},
 		{
 			name:    "positional args are rejected",

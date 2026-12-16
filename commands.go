@@ -36,7 +36,7 @@ func init() {
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
 	commands["compact"] = command{
 		description: "run compaction now (optionally with a specific strategy)",
-		usage:       "/compact [sliding|summarize|none]",
+		usage:       "/compact [sliding|token|summarize|none]",
 		run:         cmdCompact,
 	}
 	commands["verbose"] = command{
@@ -307,12 +307,14 @@ func cmdCompact(args string) {
 		// use the configured compactor
 	case "sliding":
 		strategy = &compact.SlidingWindow{KeepLast: 6}
+	case "token":
+		strategy = &compact.TokenBudget{MaxTokens: activeTokenBudget}
 	case "summarize":
 		strategy = &compact.Summarize{Provider: rootAgent.Provider, Threshold: 0, KeepRecent: 4}
 	case "none":
 		strategy = compact.NoCompaction{}
 	default:
-		fmt.Printf("unknown strategy: %s (try sliding, summarize, or none)\n", args)
+		fmt.Printf("unknown strategy: %s (try sliding, token, summarize, or none)\n", args)
 		return
 	}
 

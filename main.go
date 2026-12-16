@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -65,6 +66,12 @@ Be concise. Be honest when you don't know — guessing is worse than saying "I'd
 // instances scoped to a single delegate_* tool call.
 var rootAgent *agent.Agent
 
+// defaultTokenBudget is the history budget used when HARNESS_TOKEN_BUDGET is
+// unset. activeTokenBudget mirrors the startup value for /compact token.
+const defaultTokenBudget = 100_000
+
+var activeTokenBudget = defaultTokenBudget
+
 // activeSysPrompt is the fully-assembled system prompt (base + AGENTS.md),
 // stashed at package scope so /provider can construct replacement providers
 // with the same prompt mid-session.
@@ -103,6 +110,7 @@ type startupConfig struct {
 	model            string
 	debug            bool
 	providerExplicit bool // --provider was passed; typos should be fatal
+	tokenBudget      int  // estimated-token budget for automatic compaction
 }
 
 // startupUsage is printed for -h and for flag parse errors. Deliberately
@@ -115,6 +123,10 @@ const startupUsage = `usage: go run . [--provider NAME] [--model NAME] [--debug]
   --model NAME     model id for that backend (overrides $LLM_MODEL)
   --debug          start with the debug event panel enabled
                    (same as HARNESS_DEBUG=1)
+
+Environment:
+  HARNESS_TOKEN_BUDGET=N  compact history above this estimated token count
+                           (default 100000)
 `
 
 // parseStartupFlags resolves flags + environment into a startupConfig.
@@ -151,7 +163,24 @@ func parseStartupFlags(args []string, getenv func(string) string) (startupConfig
 	if *debugOn {
 		cfg.debug = true
 	}
+	budget, err := parseTokenBudget(getenv("HARNESS_TOKEN_BUDGET"))
+	if err != nil {
+		return startupConfig{}, err
+	}
+	cfg.tokenBudget = budget
 	return cfg, nil
+}
+
+func parseTokenBudget(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return defaultTokenBudget, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("HARNESS_TOKEN_BUDGET must be a positive integer, got %q", v)
+	}
+	return n, nil
 }
 
 // summaryDisabled reports whether the shutdown summary should be skipped
@@ -183,8 +212,8 @@ func main() {
 	// experience.
 	// activeSysPrompt = systemPrompt + loadAgentsContext()
 
-	// !!! Temporarily disable agent context for local testing of the harness without AGENTS.md or memory. 
-	// The harness is designed to work without either, but the system prompt is more useful with them. 
+	// !!! Temporarily disable agent context for local testing of the harness without AGENTS.md or memory.
+	// The harness is designed to work without either, but the system prompt is more useful with them.
 	activeSysPrompt = systemPrompt
 
 	mem, memErr := memory.NewSessionFiles(".harness")
@@ -258,7 +287,8 @@ func main() {
 	registerSubagents(llm)
 
 	rootAgent = agent.New(llm, activeSysPrompt, tool.Default)
-	rootAgent.Compactor = compact.WithLogging(&compact.Summarize{Provider: rootAgent.Provider, Threshold: 16, KeepRecent: 4}, ".harness_compaction.log")
+	activeTokenBudget = cfg.tokenBudget
+	rootAgent.Compactor = compact.WithLogging(&compact.TokenBudget{MaxTokens: cfg.tokenBudget}, ".harness_compaction.log")
 	rootAgent.MaxTurns = 50
 
 	// shutdown runs from the TUI's quit sequence: ctrl-c, ctrl-d, or /exit

@@ -68,7 +68,7 @@ go run . --provider openrouter --model anthropic/claude-sonnet-4.5
 go run . --debug                  # same as HARNESS_DEBUG=1
 ```
 
-Flags override environment variables, which override the built-in default (`anthropic`). `--provider` typos are fatal; `LLM_PROVIDER` typos still fall back to Anthropic with a warning. Run `go run . -h` for the short version.
+Flags override environment variables, which override the built-in default (`anthropic`). `--provider` typos are fatal; `LLM_PROVIDER` typos still fall back to Anthropic with a warning. Automatic compaction keeps conversation history under `HARNESS_TOKEN_BUDGET` estimated tokens (default `100000`). Run `go run . -h` for the short version.
 
 ### OpenRouter and local MLX
 
@@ -209,12 +209,13 @@ type CompactionStrategy interface {
 }
 ```
 
-Three are included:
+Four are included:
 
 | Strategy | What it does |
 |---|---|
-| `compact.NoCompaction{}` | Default — never modifies messages |
+| `compact.NoCompaction{}` | Never modifies messages |
 | `&compact.SlidingWindow{KeepLast: 10}` | Keeps the last N messages, drops older |
+| `&compact.TokenBudget{MaxTokens: 100_000}` | Drops oldest whole turns until the estimated token count fits the budget (byte-count proxy by default; pass a `TokenCounter` to swap in a real `count_tokens` call) |
 | `&compact.Summarize{Provider: llm, Threshold: 20, KeepRecent: 6}` | Asks the model to summarize old turns once history hits `Threshold` |
 
 Wrap any of them with `compact.WithLogging(inner, "compactions.log")` to record before/after diffs to a file — useful for comparing strategies.
@@ -241,7 +242,7 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/load [path]` | Replace the conversation with a saved JSON file |
 | `/tools` | List registered tools |
 | `/subagents` | List registered and in-flight subagents |
-| `/compact [sliding\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |
+| `/compact [sliding\|token\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |
 | `/verbose [on\|off]` | Toggle before/after printing on compaction |
 | `/copy [n]` | Copy the newest (or `n`th-newest) assistant reply to the clipboard |
 | `/mouse [on\|off]` | Toggle terminal mouse reporting (off = native drag-select) |
@@ -252,7 +253,7 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 In rough order of difficulty:
 
 1. **Add a `git_diff` tool.** Read `tool_bash.go` for the pattern, write a new `tool_git_diff.go`. Verify `/tools` lists it after.
-2. **Add a `TokenBudget` compaction strategy.** Drop oldest messages until estimated token count is under a configurable threshold. Start with a byte-count approximation; later swap in a real `count_tokens` call.
+2. **Swap `TokenBudget`'s byte proxy for a real `count_tokens` call.** Set `TokenBudget.Counter` to a provider-backed `TokenCounter`; the strategy and its tests are already isolated from the estimator.
 3. **Add a `PermissionPolicy` abstraction.** Currently every tool call goes through `confirm`. Refactor so a policy decides — `AlwaysAllow`, `AlwaysAsk`, `AllowList{names}`. The policy slots into `main.go` like the other extension points.
 4. **Add a second provider.** OpenAI, a local Ollama, or a `MockProvider` that records calls (most useful for the next exercise).
 5. **Add tests.** With `MockProvider` you can test the agent loop end-to-end without an API call. Compaction strategies are easy to test on synthetic message histories.
