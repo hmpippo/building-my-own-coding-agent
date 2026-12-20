@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -135,7 +135,7 @@ type harness struct {
 
 	viewport  viewport.Model
 	debugView viewport.Model // bottom panel, visible only when debug.Enabled()
-	input     textinput.Model
+	input     textarea.Model
 	spinner   spinner.Model
 
 	state          modelState
@@ -155,7 +155,8 @@ type harness struct {
 	runCancel    context.CancelFunc
 	runCancelled bool
 
-	// Input history, navigated with ↑/↓ and ctrl-p/ctrl-n. histIdx is -1
+	// Input history, navigated with ctrl-p/ctrl-n (arrows move the cursor
+	// inside the multi-line textarea). histIdx is -1
 	// when not browsing; histDraft stashes whatever was typed before the
 	// user started walking the list so ↓ can restore it.
 	history   []string
@@ -202,11 +203,8 @@ const (
 )
 
 func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, banner string) harness {
-	ti := textinput.New()
-	ti.Prompt = "❯ "
-	ti.PromptStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("36")).Bold(true)
-	ti.CharLimit = 0
-	ti.Focus()
+	// Width is unknown until the first WindowSizeMsg; layout() fixes it.
+	ti := newChatTextarea(80)
 
 	vp := viewport.New(80, 20)
 	vp.SetContent(banner)
@@ -267,9 +265,9 @@ func (m harness) Init() tea.Cmd {
 	// fallback is a single line and looks weird flickering. Width was
 	// captured in NewProgram before main redirected stdout to the pipe.
 	if m.bannerWidth >= bigBannerMinWidth {
-		return tea.Batch(textinput.Blink, shineTickCmd())
+		return tea.Batch(textarea.Blink, shineTickCmd())
 	}
-	return textinput.Blink
+	return textarea.Blink
 }
 
 // shineTotalTicks / shineFrameMs together set how long the startup shine
@@ -445,7 +443,12 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		return m.updateInput(msg)
+		model, cmd := m.updateInput(msg)
+		if next, ok := model.(harness); ok {
+			next.syncInputHeight()
+			return next, cmd
+		}
+		return model, cmd
 
 	case AppendMsg:
 		m.output.WriteString(string(msg))
@@ -541,16 +544,40 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// Forward unhandled events to the viewport (handles scroll keys).
-	var cmd tea.Cmd
-	m.viewport, cmd = m.viewport.Update(msg)
+	// Forward unhandled events to the viewport (scroll keys/mouse) and the
+	// textarea (cursor blink and clipboard paste results).
+	var vpCmd, inputCmd tea.Cmd
+	m.viewport, vpCmd = m.viewport.Update(msg)
 	m.followBottom = m.viewport.AtBottom()
-	return m, cmd
+	m.input, inputCmd = m.input.Update(msg)
+	m.syncInputHeight()
+	return m, tea.Batch(vpCmd, inputCmd)
+}
+
+// renderSubmittedPrompt formats a (possibly multi-line) prompt for the
+// scrollback: first line gets the ❯ marker, continuation lines stay indented.
+func renderSubmittedPrompt(text string) string {
+	var sb strings.Builder
+	for i, line := range strings.Split(text, "\n") {
+		if i == 0 {
+			sb.WriteString(promptMarkerStyle.Render("❯ "))
+		} else {
+			sb.WriteString(promptMarkerStyle.Render("  "))
+		}
+		sb.WriteString(promptTextStyle.Render(line))
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEnter:
+		// alt-enter is the newline fallback; let it fall through to the
+		// textarea's InsertNewline binding instead of submitting.
+		if msg.Alt {
+			break
+		}
 		if m.state != stateIdle {
 			return m, nil
 		}
@@ -563,7 +590,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// obvious "this is a new prompt" marker — without it, tool log
 		// lines and assistant text all run together visually.
 		m.output.WriteString("\n" + renderTurnHeader(m.viewport.Width) + "\n")
-		m.output.WriteString(promptMarkerStyle.Render("❯ ") + promptTextStyle.Render(text) + "\n\n")
+		m.output.WriteString(renderSubmittedPrompt(text) + "\n")
 		m.setConversationContent()
 		m.viewport.GotoBottom()
 		m.followBottom = true
@@ -585,10 +612,10 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// reach for ctrl-c out of habit; it shouldn't silently drop memory.
 		return m.beginShutdown(false)
 
-	case tea.KeyUp, tea.KeyCtrlP:
+	case tea.KeyCtrlP:
 		return m.historyBack()
 
-	case tea.KeyDown, tea.KeyCtrlN:
+	case tea.KeyCtrlN:
 		return m.historyForward()
 
 	case tea.KeyPgUp, tea.KeyPgDown, tea.KeyHome, tea.KeyEnd:
@@ -731,12 +758,28 @@ func (m *harness) rememberInput(text string) {
 	appendHistory(text)
 }
 
+// syncInputHeight fits the textarea to its content (fixing the internal
+// scroll offset when the row count changes) and re-runs layout when the box
+// has grown or shrunk so the conversation viewport gives back (or reclaims)
+// the rows.
+func (m *harness) syncInputHeight() {
+	before := m.input.Height()
+	fitTextarea(&m.input)
+	if m.input.Height() != before {
+		m.layout()
+		if m.followBottom {
+			m.viewport.GotoBottom()
+		}
+	}
+}
+
 // layout recomputes viewport widths/heights from the current window size.
 // In any modal state (debug detail OR approval-with-diff) the debug
 // viewport is resized to fit the modal body; in every other state it
 // goes back to the bottom-panel dimensions.
 func (m *harness) layout() {
-	m.input.Width = max(m.width-6, 20)
+	m.input.SetWidth(max(m.width-6, 20))
+	fitTextarea(&m.input)
 
 	if m.inModal() {
 		modalW, modalH := m.modalSize()
@@ -747,7 +790,8 @@ func (m *harness) layout() {
 		return
 	}
 
-	inputHeight := 5 // spinner line + box (3) + hint (1) — always reserved
+	// spinner line (1) + box border (2) + textarea rows + hint (1)
+	inputHeight := 1 + 2 + m.input.Height() + 1
 	debugH := 0
 	if debug.Enabled() {
 		debugH = debugPanelHeight
@@ -1391,9 +1435,9 @@ func (m harness) hintText() string {
 		return "  esc: cancel · ctrl-d: exit"
 	}
 	if debug.Enabled() {
-		return "  enter: send · ↑/↓: history · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
+		return "  enter: send · ctrl-j: newline · ctrl-p/n: history · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
 	}
-	return "  enter: send · ↑/↓: history · pgup/pgdn: scroll · ctrl-d: exit"
+	return "  enter: send · ctrl-j: newline · ctrl-p/n: history · pgup/pgdn: scroll · ctrl-d: exit"
 }
 
 // usageStatus formats the session's cumulative token usage for the status

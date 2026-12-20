@@ -26,30 +26,30 @@ func key(k tea.KeyType) tea.KeyMsg {
 func TestHistoryNavigation(t *testing.T) {
 	m := newTestHarness("first", "second")
 
-	m = sendKey(t, m, key(tea.KeyUp))
+	m = sendKey(t, m, key(tea.KeyCtrlP))
 	if got := m.input.Value(); got != "second" {
-		t.Fatalf("first ↑ = %q, want newest entry", got)
+		t.Fatalf("first ctrl-p = %q, want newest entry", got)
 	}
 
-	m = sendKey(t, m, key(tea.KeyUp))
+	m = sendKey(t, m, key(tea.KeyCtrlP))
 	if got := m.input.Value(); got != "first" {
-		t.Fatalf("second ↑ = %q, want oldest entry", got)
+		t.Fatalf("second ctrl-p = %q, want oldest entry", got)
 	}
 
-	// ↑ at the oldest entry stays put instead of wrapping or clearing.
-	m = sendKey(t, m, key(tea.KeyUp))
+	// ctrl-p at the oldest entry stays put instead of wrapping or clearing.
+	m = sendKey(t, m, key(tea.KeyCtrlP))
 	if got := m.input.Value(); got != "first" {
-		t.Fatalf("↑ at oldest = %q, want clamped at oldest", got)
+		t.Fatalf("ctrl-p at oldest = %q, want clamped at oldest", got)
 	}
 
-	m = sendKey(t, m, key(tea.KeyDown))
+	m = sendKey(t, m, key(tea.KeyCtrlN))
 	if got := m.input.Value(); got != "second" {
-		t.Fatalf("↓ = %q, want newer entry", got)
+		t.Fatalf("ctrl-n = %q, want newer entry", got)
 	}
 
-	m = sendKey(t, m, key(tea.KeyDown))
+	m = sendKey(t, m, key(tea.KeyCtrlN))
 	if got := m.input.Value(); got != "" {
-		t.Fatalf("↓ past newest = %q, want draft (empty)", got)
+		t.Fatalf("ctrl-n past newest = %q, want draft (empty)", got)
 	}
 }
 
@@ -57,27 +57,186 @@ func TestHistoryRestoresDraft(t *testing.T) {
 	m := newTestHarness("old command")
 	m.input.SetValue("half-typed thought")
 
-	m = sendKey(t, m, key(tea.KeyUp))
+	m = sendKey(t, m, key(tea.KeyCtrlP))
 	if got := m.input.Value(); got != "old command" {
-		t.Fatalf("↑ = %q, want history entry", got)
+		t.Fatalf("ctrl-p = %q, want history entry", got)
 	}
 
-	m = sendKey(t, m, key(tea.KeyDown))
+	m = sendKey(t, m, key(tea.KeyCtrlN))
 	if got := m.input.Value(); got != "half-typed thought" {
-		t.Fatalf("↓ = %q, want the draft restored", got)
+		t.Fatalf("ctrl-n = %q, want the draft restored", got)
 	}
 }
 
-func TestHistoryCtrlPN(t *testing.T) {
-	m := newTestHarness("entry")
+func TestHistoryRestoresMultilineEntry(t *testing.T) {
+	m := newTestHarness("line1\nline2")
 
 	m = sendKey(t, m, key(tea.KeyCtrlP))
-	if got := m.input.Value(); got != "entry" {
-		t.Fatalf("ctrl-p = %q, want history entry", got)
+	if got := m.input.Value(); got != "line1\nline2" {
+		t.Fatalf("ctrl-p = %q, want the multi-line history entry", got)
 	}
-	m = sendKey(t, m, key(tea.KeyCtrlN))
-	if got := m.input.Value(); got != "" {
-		t.Fatalf("ctrl-n = %q, want draft", got)
+}
+
+func TestHistoryEntryEncodingRoundTrip(t *testing.T) {
+	cases := []string{
+		"single line",
+		"line1\nline2",
+		`C:\path\name`,
+		`trailing\\`,
+		"deep\\\\nested\nnewline",
+	}
+	for _, want := range cases {
+		encoded := encodeHistoryEntry(want)
+		if strings.Contains(encoded, "\n") {
+			t.Fatalf("encoded %q = %q, must not contain a raw newline", want, encoded)
+		}
+		if got := decodeHistoryEntry(encoded); got != want {
+			t.Fatalf("round trip %q = %q", want, got)
+		}
+	}
+	// Legacy single-line entries without escapes must still decode as-is.
+	if got := decodeHistoryEntry("plain old entry"); got != "plain old entry" {
+		t.Fatalf("legacy entry = %q", got)
+	}
+}
+
+func TestArrowKeysMoveCursorNotHistory(t *testing.T) {
+	m := newTestHarness("history entry")
+	m.input.SetValue("one\ntwo")
+	// Cursor should be at the end of the second line after SetValue.
+	if got := m.input.Line(); got != 1 {
+		t.Fatalf("cursor line = %d, want 1", got)
+	}
+
+	m = sendKey(t, m, key(tea.KeyUp))
+	if got := m.input.Value(); got != "one\ntwo" {
+		t.Fatalf("up arrow changed value to %q", got)
+	}
+	if got := m.input.Line(); got != 0 {
+		t.Fatalf("cursor line after ↑ = %d, want 0", got)
+	}
+	if m.histIdx != -1 {
+		t.Fatalf("histIdx = %d, want -1 (↑ must not browse history)", m.histIdx)
+	}
+
+	m = sendKey(t, m, key(tea.KeyDown))
+	if got := m.input.Line(); got != 1 {
+		t.Fatalf("cursor line after ↓ = %d, want 1", got)
+	}
+}
+
+func TestCtrlJInsertsNewline(t *testing.T) {
+	m := newTestHarness()
+	m.input.SetValue("one")
+
+	m = sendKey(t, m, key(tea.KeyCtrlJ))
+	if got := m.input.Value(); got != "one\n" {
+		t.Fatalf("ctrl-j value = %q, want newline inserted", got)
+	}
+	if m.state != stateIdle {
+		t.Fatalf("state = %v, ctrl-j must not submit", m.state)
+	}
+}
+
+func TestNewlineKeepsPreviousLineVisible(t *testing.T) {
+	m := newTestHarness()
+	m.width, m.height = 80, 30
+	m.layout()
+	m.input.SetValue("first line")
+	m.syncInputHeight()
+
+	m = sendKey(t, m, key(tea.KeyCtrlJ))
+	m = sendKey(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("second")})
+	if got := m.input.Height(); got != 2 {
+		t.Fatalf("height = %d, want 2", got)
+	}
+	view := m.input.View()
+	if !strings.Contains(view, "first line") {
+		t.Fatalf("previous line hidden after newline:\n%s", view)
+	}
+	if !strings.Contains(view, "second") {
+		t.Fatalf("new line missing:\n%s", view)
+	}
+}
+
+func TestAltEnterInsertsNewline(t *testing.T) {
+	m := newTestHarness()
+	m.input.SetValue("one")
+
+	m = sendKey(t, m, tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	if got := m.input.Value(); got != "one\n" {
+		t.Fatalf("alt-enter value = %q, want newline inserted", got)
+	}
+	if m.state != stateIdle {
+		t.Fatalf("state = %v, alt-enter must not submit", m.state)
+	}
+}
+
+func TestEnterSubmitsMultilineInput(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := newHarness(nil, nil, nil, "")
+	m.history, m.histIdx = nil, -1
+	m.input.SetValue("line1\nline2")
+
+	model, _ := m.Update(key(tea.KeyEnter))
+	got := model.(harness)
+	if got.state != stateRunning {
+		t.Fatalf("state = %v, want stateRunning", got.state)
+	}
+	if got.input.Value() != "" {
+		t.Fatalf("input after submit = %q, want empty", got.input.Value())
+	}
+	if got.input.Height() != 1 {
+		t.Fatalf("input height after submit = %d, want 1", got.input.Height())
+	}
+	out := got.output.String()
+	if !strings.Contains(out, "line1") || !strings.Contains(out, "line2") {
+		t.Fatalf("submitted prompt missing from scrollback: %q", out)
+	}
+	if len(got.history) != 1 || got.history[0] != "line1\nline2" {
+		t.Fatalf("history = %q, want multi-line entry", got.history)
+	}
+}
+
+func TestInputHeightGrowsAndCaps(t *testing.T) {
+	m := newTestHarness()
+	m.width, m.height = 80, 30
+	m.layout()
+	if got := m.input.Height(); got != 1 {
+		t.Fatalf("initial height = %d, want 1", got)
+	}
+
+	m.input.SetValue("a\nb\nc")
+	m.syncInputHeight()
+	if got := m.input.Height(); got != 3 {
+		t.Fatalf("height after 3 lines = %d, want 3", got)
+	}
+
+	m.input.SetValue(strings.Repeat("x\n", 20))
+	m.syncInputHeight()
+	if got := m.input.Height(); got != maxInputRows {
+		t.Fatalf("height after 21 lines = %d, want cap %d", got, maxInputRows)
+	}
+}
+
+func TestPageKeysStillScrollConversation(t *testing.T) {
+	m := newTestHarness()
+	m.width, m.height = 80, 24
+	m.viewport.Width = 80
+	m.viewport.Height = 5
+	m.viewport.SetContent(strings.Repeat("line\n", 40))
+	m.layout()
+	m.viewport.Height = 5
+	m.viewport.SetContent(strings.Repeat("line\n", 40))
+	m.viewport.GotoTop()
+	m.input.SetValue("keep me")
+
+	m = sendKey(t, m, key(tea.KeyPgDown))
+	if m.input.Value() != "keep me" {
+		t.Fatalf("pgdown changed input to %q", m.input.Value())
+	}
+	if m.viewport.YOffset == 0 {
+		t.Fatal("pgdown did not scroll the conversation viewport")
 	}
 }
 
