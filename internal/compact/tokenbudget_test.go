@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 func mustCount(t *testing.T, messages []api.Message) int {

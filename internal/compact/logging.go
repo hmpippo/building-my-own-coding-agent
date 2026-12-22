@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // LoggingStrategy wraps another strategy and appends each non-trivial

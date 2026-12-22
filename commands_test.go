@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // testDoc exercises every block kind so a round-trip failure points at the

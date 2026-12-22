@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // The OpenAI-compatible adapter serves three backends, and the only wire

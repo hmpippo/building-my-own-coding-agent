@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // fakeTool is a Tool used by tests that need a registered tool but don't

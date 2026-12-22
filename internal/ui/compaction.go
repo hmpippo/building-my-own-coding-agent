@@ -3,7 +3,7 @@ package ui
 import (
 	"fmt"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // PrintCompaction writes a before/after diff to stdout. Used by verbose mode

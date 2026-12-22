@@ -8,8 +8,8 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/tool"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
 
 // MCPTool wraps one remote tool so the agent's local Registry can dispatch

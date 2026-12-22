@@ -9,8 +9,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 )
 
 // AnthropicProvider is the reference Provider implementation. It is the

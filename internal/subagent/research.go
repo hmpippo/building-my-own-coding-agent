@@ -3,9 +3,9 @@ package subagent
 import (
 	"context"
 
-	"github.com/betta-tech/byo-coding-agent/internal/agent"
-	"github.com/betta-tech/byo-coding-agent/internal/provider"
-	"github.com/betta-tech/byo-coding-agent/internal/tool"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
 
 // Research is a focused subagent for read-only investigation. It gets the

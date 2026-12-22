@@ -12,8 +12,8 @@ import (
 	"github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/shared"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 )
 
 // OpenAIProvider implements Provider on OpenAI's Chat Completions API.

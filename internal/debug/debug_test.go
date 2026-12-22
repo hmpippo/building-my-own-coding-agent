@@ -3,7 +3,7 @@ package debug_test
 import (
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 )
 
 // All tests in this file share the package's global state (the ring, the

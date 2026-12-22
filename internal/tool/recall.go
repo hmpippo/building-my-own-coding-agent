@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/memory"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 )
 
 // RecallTool surfaces past memory entries (typically prior session

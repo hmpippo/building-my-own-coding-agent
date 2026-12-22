@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 )
 
 // Summarize calls the provider to summarize old turns once the history

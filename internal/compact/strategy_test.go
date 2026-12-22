@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // Test helpers that build common message shapes — text turn, tool-use

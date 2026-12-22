@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/memory"
-	"github.com/betta-tech/byo-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 )
 
 // ctxErrProvider returns the context's error instead of a response, so tests

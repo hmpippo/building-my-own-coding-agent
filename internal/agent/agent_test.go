@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/compact"
-	"github.com/betta-tech/byo-coding-agent/internal/provider"
-	"github.com/betta-tech/byo-coding-agent/internal/tool"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
 
 // The agent loop prints `[tool] …` lines and assistant text to stdout by

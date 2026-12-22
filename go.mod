@@ -1,4 +1,4 @@
-module github.com/betta-tech/byo-coding-agent
+module github.com/hmpippo/building-my-own-coding-agent
 
 go 1.26.1
 

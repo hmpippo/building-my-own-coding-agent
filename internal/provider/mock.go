@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // MockProvider is a Provider implementation that returns canned responses.

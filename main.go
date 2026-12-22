@@ -19,16 +19,16 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/betta-tech/byo-coding-agent/internal/agent"
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/compact"
-	"github.com/betta-tech/byo-coding-agent/internal/debug"
-	"github.com/betta-tech/byo-coding-agent/internal/mcp"
-	"github.com/betta-tech/byo-coding-agent/internal/memory"
-	"github.com/betta-tech/byo-coding-agent/internal/provider"
-	"github.com/betta-tech/byo-coding-agent/internal/subagent"
-	"github.com/betta-tech/byo-coding-agent/internal/tool"
-	"github.com/betta-tech/byo-coding-agent/internal/ui"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
 
 const systemPrompt = `You are running inside a small, hackable coding-agent harness written in Go — about 1,000 lines under internal/, with chapter-length notes in follow_along/ explaining why each layer exists. The repo is a learning project. The user is here to understand how harnesses work and to play with this one: read its code, swap pieces, break things, fix them. Treat that curiosity as the default mode of the session, not an exception.

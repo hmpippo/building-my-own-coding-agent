@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/subagent"
-	"github.com/betta-tech/byo-coding-agent/internal/ui"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
 
 // DelegateTool exposes one Subagent to the model as a callable tool. The

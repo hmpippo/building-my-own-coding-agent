@@ -3,7 +3,7 @@ package compact
 import (
 	"context"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 )
 
 // NoCompaction is the default — never modifies messages.

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/compact"
-	"github.com/betta-tech/byo-coding-agent/internal/debug"
-	"github.com/betta-tech/byo-coding-agent/internal/mcp"
-	"github.com/betta-tech/byo-coding-agent/internal/subagent"
-	"github.com/betta-tech/byo-coding-agent/internal/ui"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
 
 type command struct {

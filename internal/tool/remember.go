@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/betta-tech/byo-coding-agent/internal/api"
-	"github.com/betta-tech/byo-coding-agent/internal/memory"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 )
 
 // RememberTool writes a piece of memory through the active memory.Default
