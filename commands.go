@@ -58,7 +58,7 @@ func init() {
 		run:         cmdCopy,
 	}
 	commands["mouse"] = command{
-		description: "toggle terminal mouse reporting (off = drag-select to copy)",
+		description: "toggle terminal mouse reporting (on by default; off = drag-select to copy)",
 		usage:       "/mouse [on|off]",
 		run:         cmdMouse,
 	}
@@ -522,13 +522,13 @@ func lastAssistantText(msgs []api.Message, n int) (string, error) {
 }
 
 // mouseEnabled tracks the terminal's mouse-reporting state so a bare /mouse
-// toggles instead of always turning reporting on.
-var mouseEnabled bool
+// toggles instead of always turning reporting on. It starts on to match
+// WithMouseCellMotion in NewProgram.
+var mouseEnabled = true
 
-// cmdMouse toggles terminal mouse reporting. Off (the default) lets the
-// terminal drag-select natively. On enables click-to-select in the debug
-// panel; holding Option (macOS) or Shift still selects text in most
-// terminals.
+// cmdMouse toggles terminal mouse reporting. On (the default) enables
+// click-to-select in the debug panel; holding Option (macOS) or Shift still
+// selects text in most terminals. Off lets the terminal drag-select natively.
 func cmdMouse(args string) {
 	switch strings.ToLower(strings.TrimSpace(args)) {
 	case "":

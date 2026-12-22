@@ -91,9 +91,9 @@ type QuitRequestMsg struct {
 	FromCommand bool
 }
 
-// MouseModeMsg turns terminal mouse reporting on or off at runtime. It is off
-// by default so drag-select and copy behave like ordinary terminal text; /mouse
-// on re-enables click-to-select in the debug panel.
+// MouseModeMsg turns terminal mouse reporting on or off at runtime. It is on
+// by default for click-to-select in the debug panel; /mouse off restores
+// ordinary terminal drag-select and copy.
 type MouseModeMsg struct{ Enabled bool }
 
 // shutdownDoneMsg carries the ShutdownFunc result back into Update.
@@ -251,12 +251,14 @@ func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc) 
 	banner := BannerText(width)
 	m := newHarness(runner, usageFunc, shutdown, banner)
 	m.bannerWidth = width
-	// No WithMouseAllMotion: enabling mouse reporting makes the terminal
-	// swallow drag-select, which is how users copy text. `/mouse on` enables
-	// cell motion at runtime for click-to-select in the debug panel.
+	// Enable cell motion by default for click-to-select in the debug panel.
+	// No WithMouseAllMotion: that would track every pointer move. Hold
+	// Option/Shift to drag-select, or use `/mouse off` to give the terminal
+	// back its native selection behavior.
 	return tea.NewProgram(
 		m,
 		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
 	)
 }
 

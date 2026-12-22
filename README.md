@@ -98,7 +98,7 @@ Type `/help` to see commands. Try:
 - `write a hello.txt with a haiku in it`
 - `read main.go and tell me how the agent loop works`
 
-Everyday keys: `↑`/`↓` (or `ctrl-p`/`ctrl-n`) walk through previous prompts and `pgup`/`pgdn` scroll the conversation. `ctrl-d`, `ctrl-c`, and `/exit` all quit and summarize the session with a visible spinner; press the key again while the spinner is up to skip the summary. (`ctrl-c` still cancels an in-flight turn immediately, and denies an approval prompt.) The summarizer is capped at 60s. On success the shell prints `[session summary saved]`; on timeout or error nothing is written and you get one explanatory line (a manual skip prints nothing). Set `HARNESS_SUMMARY=off` to skip the summary entirely. Terminal mouse reporting is off by default so drag-select and copy work normally; `/mouse on` enables click-to-select in the debug panel. `/copy [n]` puts the newest (or `n`th-newest) assistant reply on the clipboard with the platform's `pbcopy`/`xclip`/`wl-copy`.
+Everyday keys: `↑`/`↓` (or `ctrl-p`/`ctrl-n`) walk through previous prompts and `pgup`/`pgdn` scroll the conversation. `ctrl-d`, `ctrl-c`, and `/exit` all quit and summarize the session with a visible spinner; press the key again while the spinner is up to skip the summary. (`ctrl-c` still cancels an in-flight turn immediately, and denies an approval prompt.) The summarizer is capped at 60s. On success the shell prints `[session summary saved]`; on timeout or error nothing is written and you get one explanatory line (a manual skip prints nothing). Set `HARNESS_SUMMARY=off` to skip the summary entirely. Terminal mouse reporting is on by default for click-to-select in the debug panel; hold Option/Shift to drag-select, or use `/mouse off` to restore native drag-select and copy. `/copy [n]` puts the newest (or `n`th-newest) assistant reply on the clipboard with the platform's `pbcopy`/`xclip`/`wl-copy`.
 
 ## Architecture in 60 seconds
 
@@ -245,7 +245,7 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/compact [sliding\|token\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |
 | `/verbose [on\|off]` | Toggle before/after printing on compaction |
 | `/copy [n]` | Copy the newest (or `n`th-newest) assistant reply to the clipboard |
-| `/mouse [on\|off]` | Toggle terminal mouse reporting (off = native drag-select) |
+| `/mouse [on\|off]` | Toggle terminal mouse reporting (on by default; off = native drag-select) |
 | `/exit` | Quit gracefully, running the session summary (`ctrl-d` twice skips it) |
 
 ## Now try
