@@ -289,7 +289,7 @@ func main() {
 	rootAgent = agent.New(llm, activeSysPrompt, tool.Default)
 	activeTokenBudget = cfg.tokenBudget
 	rootAgent.Compactor = compact.WithLogging(&compact.TokenBudget{MaxTokens: cfg.tokenBudget}, ".harness_compaction.log")
-	rootAgent.MaxTurns = 50
+	rootAgent.MaxTurns = 500
 
 	// shutdown runs from the TUI's quit sequence: ctrl-c, ctrl-d, or /exit
 	// start it, the status line shows a spinner, and a second ctrl-c/ctrl-d
