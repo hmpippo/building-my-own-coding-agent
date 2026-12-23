@@ -31,6 +31,10 @@ type Agent struct {
 	LogPrefix string                           // prefix for tool-call log lines
 	Quiet     bool                             // suppress assistant-text printing (set for subagents)
 	Confirm   func(prompt, detail string) bool // nil = auto-approve every tool call. detail is optional long-form (e.g. a diff)
+	// OnText, when non-nil, receives assistant text chunks as they are printed,
+	// including the trailing newline after a streamed response. nil writes to
+	// stdout. Quiet suppresses all of it.
+	OnText func(string)
 
 	messages []api.Message
 }
@@ -110,7 +114,26 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 			a.messages = compacted
 		}
 
-		resp, err := a.Provider.Send(ctx, a.messages, a.Tools.Definitions())
+		defs := a.Tools.Definitions()
+		var (
+			resp     api.Response
+			err      error
+			streamed bool // this turn's text was already printed as deltas
+		)
+		if sp, ok := a.Provider.(provider.StreamingProvider); ok {
+			resp, err = sp.Stream(ctx, a.messages, defs, func(delta string) {
+				if delta == "" {
+					return
+				}
+				streamed = true
+				a.writeText(delta)
+			})
+		} else {
+			resp, err = a.Provider.Send(ctx, a.messages, defs)
+		}
+		if streamed {
+			a.writeText("\n") // close the line before logs, tools, or an error
+		}
 		if err != nil {
 			return finalText.String(), err
 		}
@@ -126,8 +149,10 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 				if b.Text == "" {
 					continue
 				}
-				if !a.Quiet {
-					fmt.Println(b.Text)
+				// A streaming provider already printed the text as deltas;
+				// printing the block again would duplicate it.
+				if !streamed {
+					a.writeText(b.Text + "\n")
 				}
 				finalText.WriteString(b.Text)
 				finalText.WriteString("\n")
@@ -150,6 +175,19 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 		a.messages = append(a.messages, api.Message{Role: api.RoleUser, Content: toolResults})
 	}
 	return strings.TrimSpace(finalText.String()), fmt.Errorf("max turns (%d) reached", a.MaxTurns)
+}
+
+// writeText emits assistant-visible text through OnText if set, else stdout.
+// Quiet silences it entirely (subagents return their answer another way).
+func (a *Agent) writeText(s string) {
+	if a.Quiet || s == "" {
+		return
+	}
+	if a.OnText != nil {
+		a.OnText(s)
+		return
+	}
+	fmt.Print(s)
 }
 
 // executeTool prints the tool-call line, optionally asks for confirmation,

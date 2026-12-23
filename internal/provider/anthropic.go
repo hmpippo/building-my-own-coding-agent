@@ -84,10 +84,18 @@ var modelPricing = map[string]pricing{
 }
 
 func (p *AnthropicProvider) Send(ctx context.Context, messages []api.Message, tools []api.ToolDef) (api.Response, error) {
-	reqSummary := fmt.Sprintf("→ anthropic.Send model=%s msgs=%d tools=%d", p.model, len(messages), len(tools))
+	return p.Stream(ctx, messages, tools, nil)
+}
+
+// Stream implements provider.StreamingProvider by reading the Messages API
+// event stream. Text deltas go to onText as they arrive; the returned Response
+// is built from the accumulated message so tool-use JSON, stop reason, and
+// usage stay identical to the non-streaming path.
+func (p *AnthropicProvider) Stream(ctx context.Context, messages []api.Message, tools []api.ToolDef, onText func(string)) (api.Response, error) {
+	reqSummary := fmt.Sprintf("→ anthropic.Stream model=%s msgs=%d tools=%d", p.model, len(messages), len(tools))
 	reqID := debug.Recordp("provider", debug.LevelInfo, reqSummary, marshalRequestPayload(string(p.model), p.system, p.maxTokens, messages, tools))
 	start := time.Now()
-	resp, err := p.client.Messages.New(ctx, anthropic.MessageNewParams{
+	stream := p.client.Messages.NewStreaming(ctx, anthropic.MessageNewParams{
 		Model:     p.model,
 		MaxTokens: p.maxTokens,
 		System:    []anthropic.TextBlockParam{{Text: p.system}},
@@ -97,12 +105,31 @@ func (p *AnthropicProvider) Send(ctx context.Context, messages []api.Message, to
 			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
 		},
 	})
+	var msg anthropic.Message
+	for stream.Next() {
+		event := stream.Current()
+		if err := msg.Accumulate(event); err != nil {
+			stream.Close()
+			debug.Recordfc(reqID, "provider", debug.LevelError, "← anthropic.Stream accumulate error: %v", err)
+			return api.Response{}, err
+		}
+		if onText != nil {
+			if ev, ok := event.AsAny().(anthropic.ContentBlockDeltaEvent); ok {
+				if td, ok := ev.Delta.AsAny().(anthropic.TextDelta); ok && td.Text != "" {
+					onText(td.Text)
+				}
+			}
+		}
+	}
+	err := stream.Err()
+	stream.Close()
 	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
-		debug.Recordfc(reqID, "provider", debug.LevelError, "← anthropic.Send error (%v): %v", elapsed, err)
+		debug.Recordfc(reqID, "provider", debug.LevelError, "← anthropic.Stream error (%v): %v", elapsed, err)
 		return api.Response{}, err
 	}
 
+	resp := &msg
 	out := api.Response{StopReason: fromStopReason(resp.StopReason)}
 	for _, block := range resp.Content {
 		switch v := block.AsAny().(type) {
@@ -127,7 +154,7 @@ func (p *AnthropicProvider) Send(ctx context.Context, messages []api.Message, to
 	p.mu.Lock()
 	p.total = p.total.Add(out.Usage)
 	p.mu.Unlock()
-	respSummary := fmt.Sprintf("← anthropic.Send (%v in=%d out=%d cache=%d/%d stop=%s)",
+	respSummary := fmt.Sprintf("← anthropic.Stream (%v in=%d out=%d cache=%d/%d stop=%s)",
 		elapsed, out.Usage.InputTokens, out.Usage.OutputTokens,
 		out.Usage.CacheCreationTokens, out.Usage.CacheReadTokens, out.StopReason)
 	debug.Recordpc(reqID, "provider", debug.LevelInfo, respSummary, marshalResponsePayload(out, elapsed))

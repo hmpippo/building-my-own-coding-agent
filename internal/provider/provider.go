@@ -14,3 +14,18 @@ type Provider interface {
 	Model() string
 	SetModel(name string)
 }
+
+// StreamingProvider is the optional streaming half of a Provider. Stream
+// calls onText with raw assistant-text deltas as they arrive and still returns
+// the complete Response at the end (with the same Blocks, Usage, and
+// StopReason that Send would have produced). Contract: concatenating every
+// onText delta must equal the concatenation of text blocks in the returned
+// Response, in order. onText may be nil, which means "stream silently" — no
+// other behavior changes.
+//
+// It is a separate interface so callers that don't care about streaming
+// (compaction, tests, simple providers) keep using Send, and a provider that
+// cannot stream simply doesn't implement it.
+type StreamingProvider interface {
+	Stream(ctx context.Context, messages []api.Message, tools []api.ToolDef, onText func(delta string)) (api.Response, error)
+}

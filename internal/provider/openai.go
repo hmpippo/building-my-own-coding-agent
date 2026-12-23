@@ -112,63 +112,131 @@ func (p *OpenAIProvider) EstimatedCostUSD() float64 {
 }
 
 func (p *OpenAIProvider) Send(ctx context.Context, messages []api.Message, tools []api.ToolDef) (api.Response, error) {
+	return p.Stream(ctx, messages, tools, nil)
+}
+
+// Stream implements provider.StreamingProvider on the Chat Completions SSE
+// stream. Text deltas go to onText as they arrive; content, tool-call
+// arguments (fragmented on OpenAI, whole-object on mlx_lm.server), finish
+// reason, and usage are accumulated into the same Response shape as Send.
+func (p *OpenAIProvider) Stream(ctx context.Context, messages []api.Message, tools []api.ToolDef, onText func(string)) (api.Response, error) {
 	p.mu.Lock()
 	model := p.model
+	kind := p.kind
 	p.mu.Unlock()
 
-	reqSummary := fmt.Sprintf("→ %s.Send model=%s msgs=%d tools=%d", p.kind, model, len(messages), len(tools))
+	reqSummary := fmt.Sprintf("→ %s.Stream model=%s msgs=%d tools=%d", kind, model, len(messages), len(tools))
 	reqID := debug.Recordp("provider", debug.LevelInfo, reqSummary, marshalRequestPayload(model, p.system, p.maxTokens, messages, tools))
 	start := time.Now()
 	params := openai.ChatCompletionNewParams{
-		Model:    shared.ChatModel(model),
-		Messages: p.toMessages(messages),
-		Tools:    p.toTools(tools),
+		Model:         shared.ChatModel(model),
+		Messages:      p.toMessages(messages),
+		Tools:         p.toTools(tools),
+		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: param.NewOpt(true)},
 	}
 	// OpenAI's newer models renamed the field to max_completion_tokens;
 	// OpenRouter and local servers still document max_tokens.
-	if p.kind == "openai" {
+	if kind == "openai" {
 		params.MaxCompletionTokens = param.NewOpt(p.maxTokens)
 	} else {
 		params.MaxTokens = param.NewOpt(p.maxTokens)
 	}
-	resp, err := p.client.Chat.Completions.New(ctx, params)
+
+	stream := p.client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	var (
+		text         strings.Builder
+		toolCalls    []*streamedToolCall // indexed by delta ToolCall.Index
+		finishReason string
+		usage        api.Usage
+	)
+	for stream.Next() {
+		chunk := stream.Current()
+		if len(chunk.Choices) == 0 {
+			// mlx_lm.server and OpenAI send usage on a trailing chunk with
+			// an empty choices array.
+			if chunk.JSON.Usage.Valid() {
+				usage = usageFromCompletion(chunk.Usage)
+			}
+			continue
+		}
+		choice := chunk.Choices[0]
+		if choice.Delta.Content != "" {
+			text.WriteString(choice.Delta.Content)
+			if onText != nil {
+				onText(choice.Delta.Content)
+			}
+		}
+		for _, tc := range choice.Delta.ToolCalls {
+			idx := int(tc.Index)
+			for len(toolCalls) <= idx {
+				toolCalls = append(toolCalls, nil)
+			}
+			cur := toolCalls[idx]
+			if cur == nil {
+				cur = &streamedToolCall{}
+				toolCalls[idx] = cur
+			}
+			if tc.ID != "" {
+				cur.id = tc.ID
+			}
+			cur.name += tc.Function.Name
+			cur.args.WriteString(tc.Function.Arguments)
+		}
+		if choice.FinishReason != "" {
+			finishReason = choice.FinishReason
+		}
+		if chunk.JSON.Usage.Valid() {
+			usage = usageFromCompletion(chunk.Usage)
+		}
+	}
+	err := stream.Err()
 	elapsed := time.Since(start).Round(time.Millisecond)
 	if err != nil {
-		debug.Recordfc(reqID, "provider", debug.LevelError, "← %s.Send error (%v): %v", p.kind, elapsed, err)
+		debug.Recordfc(reqID, "provider", debug.LevelError, "← %s.Stream error (%v): %v", kind, elapsed, err)
 		return api.Response{}, err
 	}
-	if len(resp.Choices) == 0 {
-		return api.Response{StopReason: api.StopOther}, nil
-	}
-	choice := resp.Choices[0]
 
-	out := api.Response{StopReason: fromFinishReason(choice.FinishReason)}
-	if choice.Message.Content != "" {
-		out.Content = append(out.Content, api.Block{Type: api.BlockText, Text: choice.Message.Content})
+	out := api.Response{StopReason: fromFinishReason(finishReason), Usage: usage}
+	if text.Len() > 0 {
+		out.Content = append(out.Content, api.Block{Type: api.BlockText, Text: text.String()})
 	}
-	for _, tc := range choice.Message.ToolCalls {
+	for _, tc := range toolCalls {
+		if tc == nil {
+			continue
+		}
 		out.Content = append(out.Content, api.Block{
 			Type:      api.BlockToolUse,
-			ToolUseID: tc.ID,
-			ToolName:  tc.Function.Name,
-			ToolInput: tc.Function.Arguments,
+			ToolUseID: tc.id,
+			ToolName:  tc.name,
+			ToolInput: tc.args.String(),
 		})
 	}
 
-	out.Usage = api.Usage{
-		InputTokens:     int(resp.Usage.PromptTokens),
-		OutputTokens:    int(resp.Usage.CompletionTokens),
-		CacheReadTokens: int(resp.Usage.PromptTokensDetails.CachedTokens),
-		// OpenAI doesn't expose cache-creation separately; cached_tokens is
-		// the only cache figure they return, and it maps to cache reads.
-	}
 	p.mu.Lock()
 	p.total = p.total.Add(out.Usage)
 	p.mu.Unlock()
-	respSummary := fmt.Sprintf("← %s.Send (%v in=%d out=%d cache=%d stop=%s)",
-		p.kind, elapsed, out.Usage.InputTokens, out.Usage.OutputTokens, out.Usage.CacheReadTokens, out.StopReason)
+	respSummary := fmt.Sprintf("← %s.Stream (%v in=%d out=%d cache=%d stop=%s)",
+		kind, elapsed, out.Usage.InputTokens, out.Usage.OutputTokens, out.Usage.CacheReadTokens, out.StopReason)
 	debug.Recordpc(reqID, "provider", debug.LevelInfo, respSummary, marshalResponsePayload(out, elapsed))
 	return out, nil
+}
+
+type streamedToolCall struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+func usageFromCompletion(u openai.CompletionUsage) api.Usage {
+	return api.Usage{
+		InputTokens:     int(u.PromptTokens),
+		OutputTokens:    int(u.CompletionTokens),
+		CacheReadTokens: int(u.PromptTokensDetails.CachedTokens),
+		// OpenAI doesn't expose cache-creation separately; cached_tokens is
+		// the only cache figure they return, and it maps to cache reads.
+	}
 }
 
 // toMessages translates our generic Message slice into the OpenAI chat-message

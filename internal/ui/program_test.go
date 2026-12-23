@@ -23,6 +23,17 @@ func key(k tea.KeyType) tea.KeyMsg {
 	return tea.KeyMsg{Type: k}
 }
 
+func TestAppendMsgAcceptsPartialChunks(t *testing.T) {
+	m := newTestHarness()
+	for _, chunk := range []string{"hel", "lo\nwor", "ld"} {
+		next, _ := m.Update(AppendMsg(chunk))
+		m = next.(harness)
+	}
+	if got := m.output.String(); got != "hello\nworld" {
+		t.Fatalf("scrollback = %q, want partial chunks appended verbatim", got)
+	}
+}
+
 func TestHistoryNavigation(t *testing.T) {
 	m := newTestHarness("first", "second")
 

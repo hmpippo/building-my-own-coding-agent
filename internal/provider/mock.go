@@ -56,6 +56,30 @@ func NewMockProvider(responses ...api.Response) *MockProvider {
 	return &MockProvider{Responses: responses}
 }
 
+// Stream implements StreamingProvider for the mock by replaying Send's
+// response text in small chunks, so the agent's streaming path can be tested
+// without a network or an API key.
+func (p *MockProvider) Stream(ctx context.Context, messages []api.Message, tools []api.ToolDef, onText func(string)) (api.Response, error) {
+	resp, err := p.Send(ctx, messages, tools)
+	if err != nil || onText == nil {
+		return resp, err
+	}
+	for _, b := range resp.Content {
+		if b.Type != api.BlockText {
+			continue
+		}
+		runes := []rune(b.Text)
+		for i := 0; i < len(runes); i += 4 {
+			end := i + 4
+			if end > len(runes) {
+				end = len(runes)
+			}
+			onText(string(runes[i:end]))
+		}
+	}
+	return resp, nil
+}
+
 // Send returns the next canned response (or Err, or a default end_turn),
 // recording the messages and tools it was called with for later assertion.
 func (p *MockProvider) Send(_ context.Context, messages []api.Message, tools []api.ToolDef) (api.Response, error) {

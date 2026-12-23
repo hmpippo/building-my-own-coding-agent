@@ -4,7 +4,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 
@@ -194,6 +195,129 @@ func summaryDisabled() bool {
 	return false
 }
 
+// stdoutFlushInterval bounds how long a streamed delta can sit in the
+// forwarder before the TUI sees it. Each AppendMsg re-wraps the entire
+// scrollback, so forwarding every token immediately is needlessly
+// quadratic; ~30 fps is smooth to read and cheap.
+const stdoutFlushInterval = 30 * time.Millisecond
+
+// stdoutBarrier is written through the same pipe as normal output to mark
+// "everything before me must be in the UI". The reader strips it and acks,
+// which closes the race where a direct program.Send (agentDoneMsg,
+// ApprovalRequest) beats bytes still unread in the pipe. NUL-delimited and
+// deliberately ugly so it can't collide with ordinary chat output.
+const stdoutBarrier = "\x00\x1eHARNESS_FLUSH\x1e\x00"
+
+// stdoutForwarder coalesces raw stdout chunks into AppendMsg batches. The
+// single pipe reader feeds write/consume; flush and handleBarrier serialize
+// through mu so message order follows write order.
+type stdoutForwarder struct {
+	send  func(ui.AppendMsg)
+	mu    sync.Mutex
+	buf   strings.Builder
+	timer *time.Timer
+	ack   chan struct{} // closed by the reader when a barrier is drained
+
+	barrierMu sync.Mutex // one barrier at a time
+}
+
+func newStdoutForwarder(p *tea.Program) *stdoutForwarder {
+	return &stdoutForwarder{send: func(msg ui.AppendMsg) { p.Send(msg) }}
+}
+
+func (f *stdoutForwarder) write(p []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buf.Write(p)
+	if f.timer == nil {
+		f.timer = time.AfterFunc(stdoutFlushInterval, f.flush)
+	}
+}
+
+// consume scans a raw pipe read for barriers. Any bytes not held back as a
+// possible prefix of a split barrier are queued for forwarding. carry is
+// reader-goroutine-local.
+func (f *stdoutForwarder) consume(chunk []byte, carry *[]byte) {
+	data := append(*carry, chunk...)
+	*carry = nil
+	marker := []byte(stdoutBarrier)
+	for {
+		if i := bytes.Index(data, marker); i >= 0 {
+			if i > 0 {
+				f.write(data[:i])
+			}
+			f.handleBarrier()
+			data = data[i+len(marker):]
+			continue
+		}
+		// Hold back only a suffix that could be the start of a barrier
+		// split across reads; everything else can be forwarded now.
+		keep := 0
+		maxKeep := len(marker) - 1
+		if len(data) < maxKeep {
+			maxKeep = len(data)
+		}
+		for k := maxKeep; k > 0; k-- {
+			if bytes.Equal(data[len(data)-k:], marker[:k]) {
+				keep = k
+				break
+			}
+		}
+		if keep < len(data) {
+			f.write(data[:len(data)-keep])
+		}
+		*carry = append(*carry, data[len(data)-keep:]...)
+		return
+	}
+}
+
+// barrier writes a marker into the pipe and waits until the reader has
+// forwarded everything before it to the UI. w is the write end of that pipe.
+func (f *stdoutForwarder) barrier(w io.Writer) {
+	f.barrierMu.Lock()
+	defer f.barrierMu.Unlock()
+	ack := make(chan struct{})
+	f.mu.Lock()
+	f.ack = ack
+	f.mu.Unlock()
+	if _, err := w.Write([]byte(stdoutBarrier)); err != nil {
+		f.mu.Lock()
+		f.ack = nil
+		f.mu.Unlock()
+		return
+	}
+	<-ack
+}
+
+func (f *stdoutForwarder) handleBarrier() {
+	f.flush()
+	f.mu.Lock()
+	ack := f.ack
+	f.ack = nil
+	f.mu.Unlock()
+	if ack != nil {
+		close(ack)
+	}
+}
+
+// flush sends everything buffered so far as one AppendMsg. Holding mu across
+// program.Send is deliberate: it orders concurrent flushes and backpressures
+// the pipe reader if the UI falls behind.
+func (f *stdoutForwarder) flush() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.timer != nil {
+		f.timer.Stop()
+		f.timer = nil
+	}
+	if f.buf.Len() == 0 {
+		return
+	}
+	text := f.buf.String()
+	f.buf.Reset()
+	f.send(ui.AppendMsg(text))
+}
+
 func main() {
 	cfg, err := parseStartupFlags(os.Args[1:], os.Getenv)
 	if err != nil {
@@ -316,13 +440,21 @@ func main() {
 		}
 	}
 
+	// flushOutput synchronizes pending stdout with the TUI. It's a no-op until
+	// the pipe forwarder is installed below; the runner and approval callback
+	// call it so a direct program.Send (agentDoneMsg, ApprovalRequest) can't
+	// overtake text still sitting in the forwarder's coalescing buffer.
+	flushOutput := func() {}
+
 	// The runner glues the input box to either commands or the agent loop.
 	// Slash commands are handled inline; everything else goes to the agent.
 	runner := func(ctx context.Context, input string) error {
 		if runCommand(input) {
+			flushOutput()
 			return nil
 		}
 		_, err := rootAgent.Send(ctx, input)
+		flushOutput()
 		return err
 	}
 
@@ -382,14 +514,18 @@ func main() {
 	// user picks, and we resume. detail is optional long-form content
 	// (e.g. a diff for write_file calls) shown in a modal.
 	rootAgent.Confirm = func(prompt, detail string) bool {
+		flushOutput()
 		reply := make(chan bool, 1)
 		program.Send(ui.ApprovalRequest{Prompt: prompt, Detail: detail, Reply: reply})
 		return <-reply
 	}
 
-	// Redirect stdout into the program. Every existing fmt.Println in the
-	// agent, tools, and commands flows through the pipe → forwarder
-	// goroutine → ui.AppendMsg → viewport. No refactor of print sites.
+	// Redirect stdout into the program. Every existing fmt.Print/Println in
+	// the agent, tools, and commands flows through the pipe → forwarder
+	// goroutine → ui.AppendMsg → viewport. Chunks are forwarded verbatim
+	// (not line-by-line) so streamed text deltas reach the viewport before a
+	// newline arrives; uiflush batches them on a short timer because each
+	// AppendMsg re-wraps the whole scrollback.
 	originalStdout := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -399,12 +535,24 @@ func main() {
 	os.Stdout = w
 	ui.SuppressSpinner = true // status bar replaces the legacy spinner
 
+	forwarder := newStdoutForwarder(program)
+	flushOutput = func() { forwarder.barrier(w) }
 	go func() {
-		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			program.Send(ui.AppendMsg(scanner.Text() + "\n"))
+		buf := make([]byte, 32*1024)
+		var carry []byte
+		for {
+			n, readErr := r.Read(buf)
+			if n > 0 {
+				forwarder.consume(buf[:n], &carry)
+			}
+			if readErr != nil {
+				break
+			}
 		}
+		if len(carry) > 0 {
+			forwarder.write(carry)
+		}
+		forwarder.flush()
 	}()
 
 	if _, err := program.Run(); err != nil {

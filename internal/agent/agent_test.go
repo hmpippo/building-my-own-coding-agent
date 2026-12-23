@@ -59,6 +59,112 @@ func TestSendReturnsTextOnEndTurn(t *testing.T) {
 	}
 }
 
+// TestSendStreamsDeltasOnce verifies the streaming path hands each delta to
+// OnText as it arrives, adds one closing newline, and doesn't re-print the
+// completed response text block afterward.
+func TestSendStreamsDeltasOnce(t *testing.T) {
+	p := provider.NewMockProvider(api.Response{
+		StopReason: api.StopEndTurn,
+		Content:    []api.Block{{Type: api.BlockText, Text: "hello streaming world"}},
+	})
+	a := newTestAgent(p)
+	var out strings.Builder
+	a.OnText = func(s string) { out.WriteString(s) }
+
+	got, err := a.Send(context.Background(), "hi")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got != "hello streaming world" {
+		t.Errorf("got %q, want %q", got, "hello streaming world")
+	}
+	if out.String() != "hello streaming world\n" {
+		t.Errorf("streamed output = %q, want deltas plus one newline", out.String())
+	}
+}
+
+// TestSendStreamQuietKeepsSubagentsSilent: Quiet suppresses streamed deltas
+// while the final returned text stays available to the subagent caller.
+func TestSendStreamQuietKeepsSubagentsSilent(t *testing.T) {
+	p := provider.NewMockProvider(api.Response{
+		StopReason: api.StopEndTurn,
+		Content:    []api.Block{{Type: api.BlockText, Text: "secret answer"}},
+	})
+	a := newTestAgent(p)
+	a.Quiet = true
+	var out strings.Builder
+	a.OnText = func(s string) { out.WriteString(s) }
+
+	got, err := a.Send(context.Background(), "hi")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got != "secret answer" {
+		t.Errorf("got %q, want %q", got, "secret answer")
+	}
+	if out.Len() != 0 {
+		t.Errorf("Quiet agent emitted %q, want nothing", out.String())
+	}
+}
+
+// textOnlyProvider implements Provider but not StreamingProvider, exercising
+// the agent's non-streaming fallback.
+type textOnlyProvider struct{}
+
+func (textOnlyProvider) Send(context.Context, []api.Message, []api.ToolDef) (api.Response, error) {
+	return api.Response{
+		StopReason: api.StopEndTurn,
+		Content:    []api.Block{{Type: api.BlockText, Text: "full line"}},
+	}, nil
+}
+func (textOnlyProvider) Model() string   { return "plain" }
+func (textOnlyProvider) SetModel(string) {}
+
+func TestSendFallsBackForNonStreamingProvider(t *testing.T) {
+	a := newTestAgent(textOnlyProvider{})
+	var calls []string
+	a.OnText = func(s string) { calls = append(calls, s) }
+
+	got, err := a.Send(context.Background(), "hi")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got != "full line" {
+		t.Errorf("got %q, want %q", got, "full line")
+	}
+	if len(calls) != 1 || calls[0] != "full line\n" {
+		t.Errorf("output = %q, want one full-line write", calls)
+	}
+}
+
+// midFailProvider emits one delta and then fails, checking the agent closes
+// the streamed line even when the stream errors.
+type midFailProvider struct{}
+
+func (midFailProvider) Send(context.Context, []api.Message, []api.ToolDef) (api.Response, error) {
+	return api.Response{}, errors.New("boom")
+}
+func (midFailProvider) Stream(_ context.Context, _ []api.Message, _ []api.ToolDef, onText func(string)) (api.Response, error) {
+	onText("partial")
+	return api.Response{}, errors.New("boom")
+}
+func (midFailProvider) Model() string   { return "fail" }
+func (midFailProvider) SetModel(string) {}
+
+func TestSendStreamErrorClosesLine(t *testing.T) {
+	a := newTestAgent(midFailProvider{})
+	var out strings.Builder
+	a.OnText = func(s string) { out.WriteString(s) }
+
+	_, err := a.Send(context.Background(), "hi")
+	if err == nil {
+		t.Fatal("expected stream error, got nil")
+	}
+	if out.String() != "partial\n" {
+		t.Errorf("output = %q, want partial delta + newline", out.String())
+	}
+}
+
 // TestSendLoopsOnToolUse covers the tool-use round-trip: the model asks
 // for `echo`, the agent dispatches it, the agent loops back to the model
 // with the tool result appended, the model returns text, Send returns it.

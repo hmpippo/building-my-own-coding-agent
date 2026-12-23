@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
 
 // ctxErrProvider returns the context's error instead of a response, so tests
@@ -370,6 +373,64 @@ func TestSummarizeSessionTruncatesLongTranscript(t *testing.T) {
 	}
 	if len(prompt) > 51_000 {
 		t.Errorf("prompt not bounded: %d bytes", len(prompt))
+	}
+}
+
+// TestStdoutForwarderBarrier checks that partial writes are forwarded as one
+// stream, that a barrier split across pipe reads is stripped rather than
+// shown, and that barrier only returns after earlier text has been sent.
+func TestStdoutForwarderBarrier(t *testing.T) {
+	var mu sync.Mutex
+	var got strings.Builder
+	f := &stdoutForwarder{send: func(msg ui.AppendMsg) {
+		mu.Lock()
+		got.WriteString(string(msg))
+		mu.Unlock()
+	}}
+	text := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return got.String()
+	}
+
+	r, w := io.Pipe()
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		buf := make([]byte, 8) // small enough to split stdoutBarrier
+		var carry []byte
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				f.consume(buf[:n], &carry)
+			}
+			if err != nil {
+				break
+			}
+		}
+		if len(carry) > 0 {
+			f.write(carry)
+		}
+		f.flush()
+	}()
+
+	if _, err := io.WriteString(w, "hel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "lo"); err != nil {
+		t.Fatal(err)
+	}
+	f.barrier(w)
+	if got := text(); got != "hello" {
+		t.Errorf("after barrier got %q, want %q", got, "hello")
+	}
+	if _, err := io.WriteString(w, " world"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	<-readerDone
+	if got := text(); got != "hello world" {
+		t.Errorf("after close got %q, want %q", got, "hello world")
 	}
 }
 
