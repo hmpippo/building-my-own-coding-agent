@@ -44,6 +44,6 @@ func (r Research) Run(ctx context.Context, task string) (string, error) {
 	a.Name = r.Name()
 	a.LogPrefix = "  ↳ "
 	a.Quiet = true // suppress the subagent's running commentary; we return the final text
-	a.MaxTurns = 10
+	a.MaxTurns = 30
 	return a.Send(ctx, task)
 }
