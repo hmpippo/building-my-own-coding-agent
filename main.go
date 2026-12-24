@@ -811,6 +811,10 @@ func registerSubagents(llm provider.Provider) {
 		Provider: llm,
 		Tools:    tool.Default.Subset("read_file"),
 	})
+	subagent.Default.Register(subagent.CodeReview{
+		Provider: llm,
+		Tools:    tool.Default.Subset("read_file", "bash"),
+	})
 	for _, sa := range subagent.Default.All() {
 		tool.Default.Register(&DelegateTool{Subagent: sa})
 	}
