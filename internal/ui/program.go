@@ -535,10 +535,13 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, shineTickCmd()
 
 	case spinner.TickMsg:
-		// Keep ticking while the agent is mid-call, the shutdown summary is
-		// running, or MCP is still connecting in the background. Otherwise
-		// the spinner pauses on its current frame.
-		if m.state != stateRunning && m.state != stateSummarizing && !m.mcpLoading {
+		// Keep ticking while the agent is mid-call, waiting on approval, the
+		// shutdown summary is running, or MCP is still connecting in the
+		// background. Dropping the tick in stateAwaitingApproval would kill
+		// the self-perpetuating loop and freeze the spinner for the rest of
+		// the turn even after the state returns to running.
+		if m.state != stateRunning && m.state != stateAwaitingApproval &&
+			m.state != stateSummarizing && !m.mcpLoading {
 			return m, nil
 		}
 		var cmd tea.Cmd
