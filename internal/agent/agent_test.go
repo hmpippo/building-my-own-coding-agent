@@ -8,6 +8,7 @@ import (
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
@@ -205,6 +206,53 @@ func TestSendLoopsOnToolUse(t *testing.T) {
 	last := p.LastSent()
 	if !hasToolResult(last, "t1") {
 		t.Errorf("second request to provider missing tool_result for t1; got %d messages", len(last))
+	}
+}
+
+// TestSendDeniedToolCallBecomesErrorToolResult: when the permission policy
+// says no, the tool never runs and the model gets a normal error tool result
+// it can recover from (chapter 02's "errors as tool results" contract).
+func TestSendDeniedToolCallBecomesErrorToolResult(t *testing.T) {
+	p := provider.NewMockProvider(
+		api.Response{
+			StopReason: api.StopToolUse,
+			Content: []api.Block{{
+				Type:      api.BlockToolUse,
+				ToolUseID: "t1",
+				ToolName:  "echo",
+				ToolInput: `{"x":1}`,
+			}},
+		},
+		api.Response{
+			StopReason: api.StopEndTurn,
+			Content:    []api.Block{{Type: api.BlockText, Text: "ok"}},
+		},
+	)
+	reg := tool.NewRegistry()
+	reg.Register(echoTool{})
+	a := newTestAgent(p)
+	a.Tools = reg
+	a.Policy = permission.AlwaysAsk{Confirm: func(string, string) bool { return false }}
+
+	if _, err := a.Send(context.Background(), "do it"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	var found bool
+	for _, m := range p.LastSent() {
+		for _, b := range m.Content {
+			if b.Type == api.BlockToolResult && b.ToolUseID == "t1" {
+				found = true
+				if b.ToolResult != "user denied this tool call" {
+					t.Errorf("result = %q, want denial message", b.ToolResult)
+				}
+				if !b.IsError {
+					t.Error("denied tool result should have IsError=true")
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("second request to provider missing tool_result for t1")
 	}
 }
 

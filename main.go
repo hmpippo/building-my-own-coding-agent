@@ -26,6 +26,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
@@ -81,6 +82,15 @@ var activeSysPrompt string
 // activeProgram is the Bubble Tea program, exposed at package scope so
 // slash commands can send messages into the UI (e.g. DebugToggleMsg).
 var activeProgram *tea.Program
+
+// activePermissions is the session's switchable permission policy. Root and
+// subagents share this pointer, so /permissions changes what every agent
+// asks in the session. permissionConfirm is the UI half: policies that need a
+// human call it to show the approval modal.
+var (
+	activePermissions *permission.Switch
+	permissionConfirm permission.Confirmer
+)
 
 // notifyDebugUI sends a DebugToggleMsg into the running program so it
 // recomputes layout. Called from /debug after flipping state.
@@ -408,8 +418,6 @@ func main() {
 		mcpClientsMu.Unlock()
 	}()
 
-	registerSubagents(llm)
-
 	rootAgent = agent.New(llm, activeSysPrompt, tool.Default)
 	activeTokenBudget = cfg.tokenBudget
 	rootAgent.Compactor = compact.WithLogging(&compact.TokenBudget{MaxTokens: cfg.tokenBudget}, ".harness_compaction.log")
@@ -473,7 +481,13 @@ func main() {
 		}
 		return api.Usage{}, -1
 	}
-	program := ui.NewProgram(runner, usageFunc, shutdown)
+	policyFunc := func() string {
+		if activePermissions == nil {
+			return ""
+		}
+		return activePermissions.Name()
+	}
+	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc)
 	activeProgram = program
 
 	// debug events from anywhere in the harness push a refresh into the TUI
@@ -492,6 +506,27 @@ func main() {
 		debug.SetEnabled(true)
 	}
 
+	// Confirm: the UI half of the permission system. Policies that need a
+	// human (AlwaysAsk, AllowList, AskOnce) call this through their
+	// Confirmer. It posts an ApprovalRequest to the program and waits on the
+	// reply channel; the program's Update flips into stateAwaitingApproval,
+	// the user picks, and we resume. detail is optional long-form content
+	// (e.g. a diff for write_file calls) shown in a modal.
+	permissionConfirm = func(prompt, detail string) bool {
+		flushOutput()
+		reply := make(chan bool, 1)
+		program.Send(ui.ApprovalRequest{Prompt: prompt, Detail: detail, Reply: reply})
+		return <-reply
+	}
+	// Default policy: ask before every tool call (parity with the old
+	// Confirm behavior). /permissions swaps the inner policy at runtime.
+	activePermissions = permission.NewSwitch(permission.AlwaysAsk{Confirm: permissionConfirm})
+	rootAgent.Policy = activePermissions
+	// Registered here, not before rootAgent exists: subagents hold the
+	// shared permission switch, and registering them before the MCP
+	// goroutine starts keeps tool.Default's map single-writer.
+	registerSubagents(llm)
+
 	// Now that we have a program to send progress events into, kick off
 	// MCP server connection in the background. The TUI shows a loading
 	// line while this runs; the user can already type and the agent can
@@ -507,18 +542,6 @@ func main() {
 		mcpClients = clients
 		mcpClientsMu.Unlock()
 	}()
-
-	// Confirm: a goroutine-safe function the agent calls when it wants y/n.
-	// It posts an ApprovalRequest to the program and waits on the reply
-	// channel. The program's Update flips into stateAwaitingApproval, the
-	// user picks, and we resume. detail is optional long-form content
-	// (e.g. a diff for write_file calls) shown in a modal.
-	rootAgent.Confirm = func(prompt, detail string) bool {
-		flushOutput()
-		reply := make(chan bool, 1)
-		program.Send(ui.ApprovalRequest{Prompt: prompt, Detail: detail, Reply: reply})
-		return <-reply
-	}
 
 	// Redirect stdout into the program. Every existing fmt.Print/Println in
 	// the agent, tools, and commands flows through the pipe → forwarder
@@ -810,10 +833,12 @@ func registerSubagents(llm provider.Provider) {
 	subagent.Default.Register(subagent.Research{
 		Provider: llm,
 		Tools:    tool.Default.Subset("read_file"),
+		Policy:   activePermissions,
 	})
 	subagent.Default.Register(subagent.CodeReview{
 		Provider: llm,
 		Tools:    tool.Default.Subset("read_file", "bash"),
+		Policy:   activePermissions,
 	})
 	for _, sa := range subagent.Default.All() {
 		tool.Default.Register(&DelegateTool{Subagent: sa})

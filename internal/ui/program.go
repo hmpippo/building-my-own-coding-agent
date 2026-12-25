@@ -24,6 +24,12 @@ import (
 // this on the status line when idle. Optional — pass nil to disable.
 type UsageFunc func() (api.Usage, float64)
 
+// PolicyFunc returns a short label for the active permission policy
+// ("ask", "allowlist[read_file]", ...). The idle status line shows it so
+// the user always knows whether tool calls need approval. Optional — pass
+// nil to omit it.
+type PolicyFunc func() string
+
 // debugPanelHeight is the total vertical space the debug panel occupies when
 // shown, including its border. Conversation viewport shrinks by this much.
 const debugPanelHeight = 12
@@ -127,9 +133,10 @@ const (
 )
 
 type harness struct {
-	runner    AgentRunner
-	usageFunc UsageFunc
-	shutdown  ShutdownFunc
+	runner     AgentRunner
+	usageFunc  UsageFunc
+	policyFunc PolicyFunc
+	shutdown   ShutdownFunc
 
 	width, height int
 
@@ -246,10 +253,11 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 // to the alt-screen pipe — once the redirect happens TermWidth() reports
 // zero, which is too late for the banner animation to detect "this
 // terminal can render the wide wordmark."
-func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc) *tea.Program {
 	width := TermWidth()
 	banner := BannerText(width)
 	m := newHarness(runner, usageFunc, shutdown, banner)
+	m.policyFunc = policyFunc
 	m.bannerWidth = width
 	// Enable cell motion by default for click-to-select in the debug panel.
 	// No WithMouseAllMotion: that would track every pointer move. Hold
@@ -1388,7 +1396,7 @@ func (m harness) inputArea() string {
 	case m.mcpLoading:
 		statusLine = "  " + m.spinner.View() + " " + Dimmed(m.mcpStatusText())
 	case m.state == stateIdle:
-		statusLine = "  " + Dimmed(m.usageStatus())
+		statusLine = "  " + Dimmed(m.idleStatus())
 	}
 	return statusLine + "\n" + box + "\n" + hint
 }
@@ -1443,6 +1451,21 @@ func (m harness) hintText() string {
 		return "  enter: send · ctrl-j: newline · ctrl-p/n: history · tab: debug panel · pgup/pgdn: scroll · ctrl-d: exit"
 	}
 	return "  enter: send · ctrl-j: newline · ctrl-p/n: history · pgup/pgdn: scroll · ctrl-d: exit"
+}
+
+// idleStatus combines the permission-policy label and token usage for the
+// idle status line, dropping whichever pieces are empty.
+func (m harness) idleStatus() string {
+	var parts []string
+	if m.policyFunc != nil {
+		if name := m.policyFunc(); name != "" {
+			parts = append(parts, "permission: "+name)
+		}
+	}
+	if u := m.usageStatus(); u != "" {
+		parts = append(parts, u)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // usageStatus formats the session's cumulative token usage for the status

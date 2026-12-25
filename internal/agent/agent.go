@@ -13,6 +13,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
@@ -21,16 +22,16 @@ import (
 // strategy, and a slice of messages. The same struct serves the root REPL
 // and any subagents.
 type Agent struct {
-	Name      string                           // shown in the spinner label; "" for root
-	Provider  provider.Provider                //
-	Tools     *tool.Registry                   // curated registry for this agent
-	Compactor compact.CompactionStrategy       //
-	System    string                           // system prompt
-	MaxTurns  int                              // hard cap on tool-use iterations
-	Verbose   bool                             // print compaction before/after
-	LogPrefix string                           // prefix for tool-call log lines
-	Quiet     bool                             // suppress assistant-text printing (set for subagents)
-	Confirm   func(prompt, detail string) bool // nil = auto-approve every tool call. detail is optional long-form (e.g. a diff)
+	Name      string                     // shown in the spinner label; "" for root
+	Provider  provider.Provider          //
+	Tools     *tool.Registry             // curated registry for this agent
+	Compactor compact.CompactionStrategy //
+	System    string                     // system prompt
+	MaxTurns  int                        // hard cap on tool-use iterations
+	Verbose   bool                       // print compaction before/after
+	LogPrefix string                     // prefix for tool-call log lines
+	Quiet     bool                       // suppress assistant-text printing (set for subagents)
+	Policy    permission.Policy          // nil = AlwaysAllow; swaps at runtime via permission.Switch
 	// OnText, when non-nil, receives assistant text chunks as they are printed,
 	// including the trailing newline after a streamed response. nil writes to
 	// stdout. Quiet suppresses all of it.
@@ -46,6 +47,7 @@ func New(p provider.Provider, system string, tools *tool.Registry) *Agent {
 		System:    system,
 		Compactor: compact.NoCompaction{},
 		MaxTurns:  20,
+		Policy:    permission.AlwaysAllow{},
 	}
 }
 
@@ -217,9 +219,12 @@ func (a *Agent) executeTool(ctx context.Context, name, rawInput string) (string,
 		}
 	}
 
-	if a.Confirm != nil && !a.Confirm(prompt, detail) {
-		debug.Recordfc(reqID, src, debug.LevelWarn, "denied: %s", name)
-		return "user denied this tool call", true
+	if a.Policy != nil {
+		req := permission.Request{Tool: name, Input: rawInput, Prompt: prompt, Detail: detail}
+		if !a.Policy.Check(req) {
+			debug.Recordfc(reqID, src, debug.LevelWarn, "denied by %s: %s", a.Policy.Name(), name)
+			return "user denied this tool call", true
+		}
 	}
 
 	start := time.Now()

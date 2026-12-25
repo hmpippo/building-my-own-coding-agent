@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
@@ -11,6 +12,8 @@ import (
 type CodeReview struct {
 	Provider provider.Provider
 	Tools    *tool.Registry
+	// Policy is the session's shared permission handle (see Research).
+	Policy permission.Policy
 }
 
 const codeReviewSystem = `You are a code review subagent. Your job is to analyze the provided code and provide constructive feedback.
@@ -38,5 +41,6 @@ func (cr CodeReview) Run(ctx context.Context, task string) (string, error) {
 	a.LogPrefix = "  ↳ "
 	a.Quiet = true // suppress the subagent's running commentary; we return the final text
 	a.MaxTurns = 500
+	a.Policy = cr.Policy
 	return a.Send(ctx, task)
 }

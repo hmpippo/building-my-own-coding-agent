@@ -20,6 +20,7 @@ piece exists.
 - `internal/tool/` — `Tool` interface, `Registry`, one file per local tool.
 - `internal/mcp/` — wrappers that expose remote MCP server tools as local Tools.
 - `internal/compact/` — compaction strategies (no-op, sliding window, summarize, logging decorator).
+- `internal/permission/` — tool approval policies (AlwaysAllow, AlwaysAsk, AllowList, AskOnce) and the Switch shared by root + subagents.
 - `internal/agent/` — the agent loop. One `Agent` per conversation.
 - `internal/subagent/` — `Subagent` interface + research subagent + active tracker.
 - `internal/ui/` — banner, spinner, the Bubble Tea program that owns the UI.

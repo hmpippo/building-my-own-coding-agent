@@ -15,6 +15,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
@@ -31,6 +32,11 @@ func init() {
 	commands["h"] = command{description: "show available commands", run: cmdHelp}
 	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
+	commands["permissions"] = command{
+		description: "show or change the tool permission policy",
+		usage:       "/permissions [ask|allow|once|allowlist tool,tool]",
+		run:         cmdPermissions,
+	}
 	commands["clear"] = command{description: "clear conversation history", run: cmdClear}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
@@ -249,6 +255,71 @@ func apiKeyEnv(provider string) string {
 	default:
 		return ""
 	}
+}
+
+func cmdPermissions(args string) {
+	if activePermissions == nil {
+		fmt.Println(ui.Dimmed("permissions: no policy configured"))
+		return
+	}
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		showPermissions()
+		return
+	}
+	switch strings.ToLower(fields[0]) {
+	case "ask":
+		activePermissions.Set(permission.AlwaysAsk{Confirm: permissionConfirm})
+	case "allow":
+		activePermissions.Set(permission.AlwaysAllow{})
+	case "once":
+		// A fresh AskOnce every time: switching policies discards any
+		// approvals remembered earlier in the session.
+		activePermissions.Set(permission.NewAskOnce(permissionConfirm))
+	case "allowlist":
+		raw := strings.ReplaceAll(strings.Join(fields[1:], " "), ",", " ")
+		names := make([]string, 0)
+		seen := map[string]bool{}
+		for _, n := range strings.Fields(raw) {
+			if seen[n] {
+				continue
+			}
+			if _, ok := rootAgent.Tools.Get(n); !ok {
+				fmt.Printf("permissions: unknown tool %q (try /tools)\n", n)
+				return
+			}
+			seen[n] = true
+			names = append(names, n)
+		}
+		if len(names) == 0 {
+			fmt.Println(ui.Dimmed("usage: /permissions allowlist <tool,tool,...>"))
+			return
+		}
+		sort.Strings(names)
+		activePermissions.Set(permission.AllowList{Names: names, Confirm: permissionConfirm})
+	default:
+		fmt.Printf("permissions: unknown policy %q\n", fields[0])
+		permissionsUsage()
+		return
+	}
+	fmt.Printf("permissions: %s\n", ui.Cyan(activePermissions.Name()))
+}
+
+func showPermissions() {
+	fmt.Printf("permissions: %s\n", ui.Cyan(activePermissions.Name()))
+	switch cur := activePermissions.Current().(type) {
+	case *permission.AskOnce:
+		if approved := cur.Approved(); len(approved) > 0 {
+			fmt.Printf("  approved this session: %s\n", strings.Join(approved, ", "))
+		}
+	case permission.AlwaysAllow:
+		fmt.Println(ui.Dimmed("  tool calls run without asking"))
+	}
+	permissionsUsage()
+}
+
+func permissionsUsage() {
+	fmt.Println(ui.Dimmed("usage: /permissions [ask|allow|once|allowlist tool,tool]"))
 }
 
 func cmdClear(_ string) {

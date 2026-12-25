@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
@@ -14,6 +15,10 @@ import (
 type Research struct {
 	Provider provider.Provider
 	Tools    *tool.Registry
+	// Policy is the session's shared permission handle. Subagents consult
+	// the same policy as the root agent so a delegated tool call can't slip
+	// past a prompt.
+	Policy permission.Policy
 }
 
 const researchSystem = `You are a research subagent. Your job is to investigate the
@@ -45,5 +50,6 @@ func (r Research) Run(ctx context.Context, task string) (string, error) {
 	a.LogPrefix = "  ↳ "
 	a.Quiet = true // suppress the subagent's running commentary; we return the final text
 	a.MaxTurns = 500
+	a.Policy = r.Policy
 	return a.Send(ctx, task)
 }
