@@ -18,6 +18,15 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 )
 
+// Observer is notified whenever the live conversation changes, so session
+// persistence can append each message at the moment it is finalized. Only
+// the root agent is observed; subagent instances leave it nil. Errors are
+// reported to the user but never abort a turn.
+type Observer interface {
+	MessageAppended(msg api.Message, reason string) error
+	MessagesReplaced(msgs []api.Message, reason string) error
+}
+
 // Agent owns one conversation: a provider, a tool registry, a compaction
 // strategy, and a slice of messages. The same struct serves the root REPL
 // and any subagents.
@@ -38,6 +47,7 @@ type Agent struct {
 	OnText func(string)
 
 	messages []api.Message
+	observer Observer
 }
 
 func New(p provider.Provider, system string, tools *tool.Registry) *Agent {
@@ -55,22 +65,59 @@ func New(p provider.Provider, system string, tools *tool.Registry) *Agent {
 // may read it, but should not mutate it directly — use SetMessages instead.
 func (a *Agent) Messages() []api.Message { return a.messages }
 
-// SetMessages replaces the conversation slice. Used by /compact to write
-// back the result of an ad-hoc strategy.
-func (a *Agent) SetMessages(m []api.Message) { a.messages = m }
+// SetObserver attaches (or detaches, with nil) the persistence hook.
+func (a *Agent) SetObserver(o Observer) { a.observer = o }
+
+// Observer returns the currently attached observer (nil when none).
+func (a *Agent) Observer() Observer { return a.observer }
+
+func (a *Agent) notifyAppend(m api.Message, reason string) {
+	if a.observer == nil {
+		return
+	}
+	if err := a.observer.MessageAppended(m, reason); err != nil {
+		fmt.Printf("%s[session] %v\n", a.LogPrefix, err)
+	}
+}
+
+func (a *Agent) notifyReplace(m []api.Message, reason string) {
+	if a.observer == nil {
+		return
+	}
+	if err := a.observer.MessagesReplaced(m, reason); err != nil {
+		fmt.Printf("%s[session] %v\n", a.LogPrefix, err)
+	}
+}
+
+// appendMessage is the only place Send/loop grow the conversation, so every
+// persisted message goes through the observer.
+func (a *Agent) appendMessage(m api.Message, reason string) {
+	a.messages = append(a.messages, m)
+	a.notifyAppend(m, reason)
+}
+
+// replaceMessages is the only place the conversation slice is swapped out.
+func (a *Agent) replaceMessages(m []api.Message, reason string) {
+	a.messages = m
+	a.notifyReplace(m, reason)
+}
+
+// SetMessages replaces the conversation slice. Used by /compact, /load and
+// session resume to write back a rewritten history.
+func (a *Agent) SetMessages(m []api.Message) { a.replaceMessages(m, "set_messages") }
 
 // ClearMessages wipes the conversation history.
-func (a *Agent) ClearMessages() { a.messages = a.messages[:0] }
+func (a *Agent) ClearMessages() { a.replaceMessages(a.messages[:0], "clear") }
 
 // Send appends a user message and runs the tool-use loop until the model
 // stops requesting tools (or MaxTurns is reached). Returns the final
 // assistant text concatenation, which is printed live as it arrives for
 // the root agent and silently accumulated for subagents.
 func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
-	a.messages = append(a.messages, api.Message{
+	a.appendMessage(api.Message{
 		Role:    api.RoleUser,
 		Content: []api.Block{{Type: api.BlockText, Text: prompt}},
-	})
+	}, "user")
 	text, err := a.loop(ctx)
 	if err != nil && ctx.Err() != nil {
 		// The user interrupted the turn. If it ended on a user message (the
@@ -78,10 +125,10 @@ func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
 		// call), append a synthetic assistant reply so the next Send starts
 		// with a valid alternating history.
 		if n := len(a.messages); n > 0 && a.messages[n-1].Role == api.RoleUser {
-			a.messages = append(a.messages, api.Message{
+			a.appendMessage(api.Message{
 				Role:    api.RoleAssistant,
 				Content: []api.Block{{Type: api.BlockText, Text: "[request interrupted by user]"}},
-			})
+			}, "interrupted")
 		}
 	}
 	return text, err
@@ -113,7 +160,13 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 				fmt.Print(api.RenderTranscript(compacted))
 				fmt.Println("---")
 			}
-			a.messages = compacted
+			if len(compacted) != len(before) {
+				// Only changed histories are persisted; the bundled compactors
+				// return the input slice unchanged when there's nothing to do.
+				a.replaceMessages(compacted, "compact")
+			} else {
+				a.messages = compacted
+			}
 		}
 
 		defs := a.Tools.Definitions()
@@ -140,7 +193,7 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 			return finalText.String(), err
 		}
 
-		a.messages = append(a.messages, api.Message{Role: api.RoleAssistant, Content: resp.Content})
+		a.appendMessage(api.Message{Role: api.RoleAssistant, Content: resp.Content}, "assistant")
 
 		var toolResults []api.Block
 		var hasToolCall bool
@@ -174,7 +227,7 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 			return strings.TrimSpace(finalText.String()), nil
 		}
 
-		a.messages = append(a.messages, api.Message{Role: api.RoleUser, Content: toolResults})
+		a.appendMessage(api.Message{Role: api.RoleUser, Content: toolResults}, "tool_result")
 	}
 	return strings.TrimSpace(finalText.String()), fmt.Errorf("max turns (%d) reached", a.MaxTurns)
 }

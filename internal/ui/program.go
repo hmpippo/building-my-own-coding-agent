@@ -16,6 +16,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 )
 
@@ -29,6 +30,22 @@ type UsageFunc func() (api.Usage, float64)
 // the user always knows whether tool calls need approval. Optional — pass
 // nil to omit it.
 type PolicyFunc func() string
+
+// SessionSwitch is what SessionHooks.Resume hands back after loading a
+// session into the agent: the replayed snapshot to render plus an optional
+// warning (e.g. provider/model mismatch) printed above the transcript.
+type SessionSwitch struct {
+	Snapshot session.Snapshot
+	Warning  string
+}
+
+// SessionHooks connects the /sessions picker to main's session store. All
+// callbacks are optional; a nil List makes /sessions a no-op message.
+type SessionHooks struct {
+	ActiveID func() string
+	List     func() ([]session.Summary, error)
+	Resume   func(id string) (SessionSwitch, error)
+}
 
 // debugPanelHeight is the total vertical space the debug panel occupies when
 // shown, including its border. Conversation viewport shrinks by this much.
@@ -101,6 +118,26 @@ type QuitRequestMsg struct {
 // by default for click-to-select in the debug panel; /mouse off restores
 // ordinary terminal drag-select and copy.
 type MouseModeMsg struct{ Enabled bool }
+
+// SessionsOpenMsg asks the TUI to open the /sessions picker modal. Sent by
+// the /sessions slash command.
+type SessionsOpenMsg struct{}
+
+// NewSessionMsg tells the TUI to reset its scrollback after /new rotated
+// the agent to a fresh session. Sent by the /new slash command.
+type NewSessionMsg struct{}
+
+// sessionsListMsg carries the result of SessionHooks.List back into Update.
+type sessionsListMsg struct {
+	list []session.Summary
+	err  error
+}
+
+// sessionResumedMsg carries the result of SessionHooks.Resume back into Update.
+type sessionResumedMsg struct {
+	sw  SessionSwitch
+	err error
+}
 
 // shutdownDoneMsg carries the ShutdownFunc result back into Update.
 type shutdownDoneMsg struct{ err error }
@@ -196,6 +233,20 @@ type harness struct {
 	mcpFailed  int
 	mcpCurrent string
 
+	// session picker state. sessionsOpen is deliberately independent of
+	// modelState: /sessions is dispatched as a command, so the trailing
+	// agentDoneMsg arrives after SessionsOpenMsg and must not close the modal.
+	sessionHooks SessionHooks
+	sessionsOpen bool
+	sessionList  []session.Summary
+	sessionSel   int
+	sessionErr   error
+	sessionBusy  bool
+
+	// banner is the original startup banner text so resetting the scrollback
+	// (resume / new session) can re-render it without re-capturing terminal width.
+	banner string
+
 	// output must be a pointer: Bubble Tea passes the model by value through
 	// Update, and strings.Builder panics when copied (copyCheck on its
 	// internal self-pointer). The pointer survives the copy intact.
@@ -238,6 +289,7 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 		// the banner with no highlight visible — the streak slides in
 		// as ticks fire and the easing function ramps it across.
 		shineCol: -shineEdgePad,
+		banner:   banner,
 		output:   &strings.Builder{},
 	}
 	m.output.WriteString(banner)
@@ -253,12 +305,13 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 // to the alt-screen pipe — once the redirect happens TermWidth() reports
 // zero, which is too late for the banner animation to detect "this
 // terminal can render the wide wordmark."
-func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks) *tea.Program {
 	width := TermWidth()
 	banner := BannerText(width)
 	m := newHarness(runner, usageFunc, shutdown, banner)
 	m.policyFunc = policyFunc
 	m.bannerWidth = width
+	m.sessionHooks = sessionHooks
 	// Enable cell motion by default for click-to-select in the debug panel.
 	// No WithMouseAllMotion: that would track every pointer move. Hold
 	// Option/Shift to drag-select, or use `/mouse off` to give the terminal
@@ -419,6 +472,66 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.DisableMouse
 
+	case SessionsOpenMsg:
+		if m.sessionsOpen || m.sessionHooks.List == nil {
+			return m, nil
+		}
+		m.sessionsOpen = true
+		m.sessionList = nil
+		m.sessionErr = nil
+		m.sessionSel = 0
+		m.sessionBusy = true
+		m.layout()
+		hooks := m.sessionHooks
+		return m, func() tea.Msg {
+			list, err := hooks.List()
+			return sessionsListMsg{list: list, err: err}
+		}
+
+	case sessionsListMsg:
+		if !m.sessionsOpen {
+			return m, nil
+		}
+		m.sessionBusy = false
+		m.sessionList = msg.list
+		m.sessionErr = msg.err
+		m.sessionSel = 0
+		if m.sessionSel >= len(m.sessionList) {
+			m.sessionSel = len(m.sessionList) - 1
+		}
+		if m.sessionSel < 0 {
+			m.sessionSel = 0
+		}
+		m.layout()
+		return m, nil
+
+	case sessionResumedMsg:
+		m.sessionBusy = false
+		m.sessionsOpen = false
+		m.layout()
+		if msg.err != nil {
+			m.output.WriteString(Dimmed(fmt.Sprintf("  ↳ resume: %v", msg.err)) + "\n")
+			m.setConversationContent()
+			if m.followBottom {
+				m.viewport.GotoBottom()
+			}
+			return m, nil
+		}
+		body := ""
+		if msg.sw.Warning != "" {
+			body += Dimmed(msg.sw.Warning) + "\n"
+		}
+		summary := msg.sw.Snapshot.Summary
+		body += Dimmed(fmt.Sprintf("── resumed %s · %d messages · %s ──",
+			summary.ID, len(msg.sw.Snapshot.Messages), summary.Title)) + "\n"
+		body += renderLoadedTranscript(msg.sw.Snapshot.Messages)
+		m.resetScrollback(body)
+		return m, nil
+
+	case NewSessionMsg:
+		m.resetScrollback(Dimmed("new session · previous conversation saved (see /sessions)") + "\n")
+		return m, nil
+
 	case tea.KeyMsg:
 		if m.state == stateSummarizing {
 			// Second interrupt skips the shutdown call. Other keys are
@@ -436,6 +549,9 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.state == stateAwaitingApproval {
 			return m.updateApproval(msg)
+		}
+		if m.sessionsOpen {
+			return m.updateSessions(msg)
 		}
 		// Tab toggles focus between the input box and the debug panel,
 		// regardless of which is currently active. Only meaningful when the
@@ -686,6 +802,116 @@ func (m harness) updateApproval(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// updateSessions handles keys while the /sessions picker modal is open.
+// ↑/↓ (or j/k) move, enter resumes the selected session, esc cancels. Picking
+// the already-active session just closes the modal.
+func (m harness) updateSessions(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "ctrl+c":
+		m.sessionsOpen = false
+		m.layout()
+		return m, nil
+	case "up", "k":
+		if m.sessionSel > 0 {
+			m.sessionSel--
+		}
+		return m, nil
+	case "down", "j":
+		if m.sessionSel < len(m.sessionList)-1 {
+			m.sessionSel++
+		}
+		return m, nil
+	case "home", "g":
+		m.sessionSel = 0
+		return m, nil
+	case "end", "G":
+		if len(m.sessionList) > 0 {
+			m.sessionSel = len(m.sessionList) - 1
+		}
+		return m, nil
+	case "enter":
+		if m.sessionBusy || m.sessionErr != nil || len(m.sessionList) == 0 {
+			return m, nil
+		}
+		chosen := m.sessionList[m.sessionSel]
+		active := ""
+		if m.sessionHooks.ActiveID != nil {
+			active = m.sessionHooks.ActiveID()
+		}
+		if chosen.ID == active {
+			m.sessionsOpen = false
+			m.layout()
+			return m, nil
+		}
+		m.sessionsOpen = false
+		m.sessionBusy = true
+		m.layout()
+		hooks := m.sessionHooks
+		id := chosen.ID
+		return m, func() tea.Msg {
+			if hooks.Resume == nil {
+				return sessionResumedMsg{err: errors.New("session resume is not wired up")}
+			}
+			sw, err := hooks.Resume(id)
+			return sessionResumedMsg{sw: sw, err: err}
+		}
+	}
+	return m, nil
+}
+
+// resetScrollback replaces everything below the banner with body. Used when
+// resuming a session or starting a new one: the old conversation is no longer
+// what the agent holds, so leaving it in scrollback would be misleading.
+func (m *harness) resetScrollback(body string) {
+	m.output.Reset()
+	m.output.WriteString(m.banner)
+	m.bannerEnd = m.output.Len()
+	if body != "" {
+		m.output.WriteString(body)
+		if !strings.HasSuffix(body, "\n") {
+			m.output.WriteString("\n")
+		}
+	}
+	m.setConversationContent()
+	m.viewport.GotoBottom()
+	m.followBottom = true
+}
+
+// renderLoadedTranscript renders the replayed live history into scrollback
+// after a resume. User text gets the same ❯ marker as live prompts, assistant
+// text is shown plain, and tool calls collapse to a dim one-line marker —
+// tool results can be entire files, so they stay out of the scrollback.
+func renderLoadedTranscript(msgs []api.Message) string {
+	var sb strings.Builder
+	for _, msg := range msgs {
+		switch msg.Role {
+		case api.RoleUser:
+			if msg.HasToolResult() {
+				continue
+			}
+			for _, b := range msg.Content {
+				if b.Type == api.BlockText && strings.TrimSpace(b.Text) != "" {
+					sb.WriteString(renderSubmittedPrompt(b.Text))
+					sb.WriteString("\n")
+				}
+			}
+		case api.RoleAssistant:
+			for _, b := range msg.Content {
+				switch b.Type {
+				case api.BlockText:
+					if strings.TrimSpace(b.Text) != "" {
+						sb.WriteString(b.Text)
+						sb.WriteString("\n")
+					}
+				case api.BlockToolUse:
+					sb.WriteString(Dimmed("  [tool] "+b.ToolName) + "\n")
+				}
+			}
+		}
+	}
+	return sb.String()
+}
+
 func (m harness) runOnce(ctx context.Context, text string) tea.Cmd {
 	return func() tea.Msg {
 		err := m.runner(ctx, text)
@@ -820,6 +1046,9 @@ func (m *harness) layout() {
 // callers: the debug detail view (Enter on a panel entry) and the
 // approval-with-diff flow (write_file proposal).
 func (m *harness) inModal() bool {
+	if m.sessionsOpen {
+		return true
+	}
 	if m.debugMode == debugDetail && debug.Enabled() {
 		return true
 	}
@@ -1215,6 +1444,9 @@ var selectedLineStyle = lipgloss.NewStyle().
 	Background(lipgloss.Color("237"))
 
 func (m harness) View() string {
+	if m.sessionsOpen {
+		return m.viewSessionsModal()
+	}
 	if m.state == stateAwaitingApproval && m.approvalDetail != "" {
 		return m.viewApprovalModal()
 	}
@@ -1327,6 +1559,125 @@ func (m harness) viewDebugModal() string {
 		pad = 0
 	}
 	return strings.Repeat("\n", pad) + content
+}
+
+// viewSessionsModal renders the /sessions picker: a centered full-screen
+// modal listing saved sessions, newest first, with the currently active one
+// marked ●. The list window scrolls to keep the selection visible.
+func (m harness) viewSessionsModal() string {
+	modalW, modalH := m.modalSize()
+
+	titleStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("36")).Bold(true)
+	sep := lipgloss.NewStyle().Foreground(lipgloss.Color("240")).
+		Render(strings.Repeat("─", max(modalW-4, 1)))
+
+	activeID := ""
+	if m.sessionHooks.ActiveID != nil {
+		activeID = m.sessionHooks.ActiveID()
+	}
+
+	bodyRows := max(modalH-4, 1)
+	var body strings.Builder
+	switch {
+	case m.sessionBusy && len(m.sessionList) == 0:
+		body.WriteString(Dimmed(" loading sessions…"))
+	case m.sessionErr != nil:
+		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).
+			Render(" " + m.sessionErr.Error()))
+	case len(m.sessionList) == 0:
+		body.WriteString(Dimmed(" no saved sessions yet — send a message, then come back"))
+	default:
+		start := 0
+		if m.sessionSel >= bodyRows {
+			start = m.sessionSel - bodyRows + 1
+		}
+		for i := start; i < len(m.sessionList) && i < start+bodyRows; i++ {
+			row := formatSessionRow(m.sessionList[i], m.sessionList[i].ID == activeID, modalW-6)
+			if i == m.sessionSel {
+				row = selectedLineStyle.Render(row)
+			}
+			body.WriteString(row)
+			body.WriteString("\n")
+		}
+	}
+
+	inner := titleStyle.Render(" sessions") + "\n" + sep + "\n" + body.String()
+	modal := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("36")).
+		Padding(0, 1).
+		Width(modalW).
+		Height(modalH).
+		Render(inner)
+
+	hint := Dimmed("  ↑/↓ or j/k: select · enter: resume · esc: cancel")
+	modalLine := lipgloss.PlaceHorizontal(m.width, lipgloss.Center, modal)
+	hintLine := lipgloss.PlaceHorizontal(m.width, lipgloss.Center, hint)
+	content := modalLine + "\n" + hintLine
+
+	pad := (m.height - lipgloss.Height(content)) / 2
+	if pad < 0 {
+		pad = 0
+	}
+	return strings.Repeat("\n", pad) + content
+}
+
+// formatSessionRow renders one picker row to fit contentW columns: marker,
+// title, then dim metadata (message count, provider/model, relative time).
+func formatSessionRow(s session.Summary, current bool, contentW int) string {
+	marker := "  "
+	if current {
+		marker = "● "
+	}
+	meta := session.FormatSummaryLine(s)
+	if rel := formatRelativeTime(s.UpdatedAt); rel != "" {
+		meta += " · " + rel
+	}
+	avail := contentW - lipgloss.Width(marker) - lipgloss.Width(meta) - 2
+	if avail < 10 {
+		meta = ""
+		avail = contentW - lipgloss.Width(marker)
+	}
+	title := truncateRunes(s.Title, avail)
+	row := marker + title
+	if meta != "" {
+		pad := max(avail-lipgloss.Width(title), 1)
+		row += strings.Repeat(" ", pad) + Dimmed(meta)
+	}
+	return row
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes < 1 {
+		return ""
+	}
+	if r := []rune(s); len(r) > maxRunes {
+		if maxRunes == 1 {
+			return "…"
+		}
+		return string(r[:maxRunes-1]) + "…"
+	}
+	return s
+}
+
+func formatRelativeTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return t.Format("Jan 2")
+	}
 }
 
 // activeSubagentSummary returns a short string like " · research" or

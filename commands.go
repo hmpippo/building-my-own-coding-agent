@@ -16,6 +16,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
@@ -37,7 +38,8 @@ func init() {
 		usage:       "/permissions [ask|allow|once|allowlist tool,tool]",
 		run:         cmdPermissions,
 	}
-	commands["clear"] = command{description: "clear conversation history", run: cmdClear}
+	commands["new"] = command{description: "start a new session (current one is saved)", run: cmdNew}
+	commands["sessions"] = command{description: "browse saved sessions and resume one", run: cmdSessions}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
 	commands["compact"] = command{
@@ -203,6 +205,9 @@ func cmdModel(args string) {
 		return
 	}
 	rootAgent.Provider.SetModel(args)
+	if activeSessions != nil {
+		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
+	}
 	fmt.Printf("model: %s\n", ui.Cyan(args))
 }
 
@@ -228,6 +233,9 @@ func cmdProvider(args string) {
 	if err := switchProvider(name, model); err != nil {
 		fmt.Printf("provider: %v\n", err)
 		return
+	}
+	if activeSessions != nil {
+		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
 	}
 	fmt.Printf("provider: %s  %s\n",
 		ui.Cyan(ProviderKind(rootAgent.Provider)),
@@ -322,9 +330,53 @@ func permissionsUsage() {
 	fmt.Println(ui.Dimmed("usage: /permissions [ask|allow|once|allowlist tool,tool]"))
 }
 
-func cmdClear(_ string) {
-	rootAgent.ClearMessages()
-	fmt.Println(ui.Dimmed("conversation cleared"))
+// cmdNew ends the current session and rotates to a fresh one. Everything is
+// already on disk, so this only appends the end marker and detaches the
+// writer; the next user message lazily creates a new session file.
+func cmdNew(_ string) {
+	if activeSessions != nil {
+		if err := activeSessions.NewSession(); err != nil {
+			fmt.Printf("new session: %v\n", err)
+		}
+	}
+	clearRootMessagesSilent()
+	if activeProgram != nil {
+		// The program resets its scrollback on NewSessionMsg; printing here
+		// would race with that reset and leave the notice in the old output.
+		activeProgram.Send(ui.NewSessionMsg{})
+		return
+	}
+	fmt.Println(ui.Dimmed("started a new session (previous conversation saved)"))
+}
+
+// cmdSessions opens the session picker modal in the TUI. Without a program
+// (tests / headless), fall back to a plain listing.
+func cmdSessions(_ string) {
+	if activeProgram != nil {
+		activeProgram.Send(ui.SessionsOpenMsg{})
+		return
+	}
+	if activeSessions == nil {
+		fmt.Println(ui.Dimmed("session persistence is not available"))
+		return
+	}
+	list, err := activeSessions.List()
+	if err != nil {
+		fmt.Printf("sessions: %v\n", err)
+		return
+	}
+	if len(list) == 0 {
+		fmt.Println(ui.Dimmed("no saved sessions yet"))
+		return
+	}
+	activeID := activeSessions.ActiveID()
+	for _, s := range list {
+		marker := " "
+		if s.ID == activeID {
+			marker = "●"
+		}
+		fmt.Printf("%s %s  %s  %s\n", marker, ui.Cyan(s.ID), s.Title, ui.Dimmed(session.FormatSummaryLine(s)))
+	}
 }
 
 func cmdTools(_ string) {

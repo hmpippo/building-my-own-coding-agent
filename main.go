@@ -28,6 +28,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
@@ -67,6 +68,10 @@ Be concise. Be honest when you don't know — guessing is worse than saying "I'd
 // rootAgent is the agent the REPL drives. Subagents have their own Agent
 // instances scoped to a single delegate_* tool call.
 var rootAgent *agent.Agent
+
+// activeSessions owns incremental persistence of the root agent's
+// conversation (.harness/threads/*.jsonl). Nil when the store failed to open.
+var activeSessions *session.Manager
 
 // defaultTokenBudget is the history budget used when HARNESS_TOKEN_BUDGET is
 // unset. activeTokenBudget mirrors the startup value for /compact token.
@@ -423,6 +428,25 @@ func main() {
 	rootAgent.Compactor = compact.WithLogging(&compact.TokenBudget{MaxTokens: cfg.tokenBudget}, ".harness_compaction.log")
 	rootAgent.MaxTurns = 500
 
+	// Session persistence: every message boundary appends a synced JSONL line
+	// under .harness/threads/. A failed store is non-fatal — the harness still
+	// runs, just without resumable history.
+	if store, storeErr := session.Open(".harness/threads"); storeErr != nil {
+		fmt.Fprintf(os.Stderr, "sessions: %v (continuing without persistence)\n", storeErr)
+	} else {
+		cwd, _ := os.Getwd()
+		activeSessions = session.NewManager(store, session.Meta{
+			Cwd:      cwd,
+			Provider: ProviderKind(llm),
+			Model:    llm.Model(),
+		})
+		rootAgent.SetObserver(activeSessions)
+		// Runs after program.Run() returns even when the shutdown summary is
+		// skipped, the user quits mid-turn, or the process is interrupted —
+		// writes the session's end marker.
+		defer func() { _ = activeSessions.Close("quit") }()
+	}
+
 	// shutdown runs from the TUI's quit sequence: ctrl-c, ctrl-d, or /exit
 	// start it, the status line shows a spinner, and a second ctrl-c/ctrl-d
 	// skips it. It lives here rather than in a defer because anything that
@@ -487,7 +511,22 @@ func main() {
 		}
 		return activePermissions.Name()
 	}
-	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc)
+	sessionHooks := ui.SessionHooks{
+		ActiveID: func() string {
+			if activeSessions == nil {
+				return ""
+			}
+			return activeSessions.ActiveID()
+		},
+		List: func() ([]session.Summary, error) {
+			if activeSessions == nil {
+				return nil, nil
+			}
+			return activeSessions.List()
+		},
+		Resume: resumeSession,
+	}
+	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks)
 	activeProgram = program
 
 	// debug events from anywhere in the harness push a refresh into the TUI
@@ -673,6 +712,49 @@ func newProviderByName(name, model, sysPrompt string) (provider.Provider, error)
 	default:
 		return nil, fmt.Errorf("unknown provider %q (try one of %s)", name, strings.Join(KnownProviders, ", "))
 	}
+}
+
+// setRootMessagesSilent swaps the agent's history without emitting a
+// persistence event. Used when the history was already loaded from a session
+// file (resume) — replaying it must not append a bogus replace to the log.
+func setRootMessagesSilent(msgs []api.Message) {
+	obs := rootAgent.Observer()
+	rootAgent.SetObserver(nil)
+	rootAgent.SetMessages(msgs)
+	rootAgent.SetObserver(obs)
+}
+
+// clearRootMessagesSilent wipes the agent's history without a persistence
+// event. /new already ended the current session, so no clear needs recording.
+func clearRootMessagesSilent() {
+	obs := rootAgent.Observer()
+	rootAgent.SetObserver(nil)
+	rootAgent.ClearMessages()
+	rootAgent.SetObserver(obs)
+}
+
+// resumeSession loads a saved session, points the manager's writer at it,
+// and swaps the root agent's history to the replayed snapshot. Runs in a
+// tea.Cmd goroutine while the UI is idle (the picker only opens between turns).
+func resumeSession(id string) (ui.SessionSwitch, error) {
+	if activeSessions == nil {
+		return ui.SessionSwitch{}, errors.New("session persistence is not available")
+	}
+	snap, err := activeSessions.Resume(id)
+	if err != nil {
+		return ui.SessionSwitch{}, err
+	}
+	setRootMessagesSilent(snap.Messages)
+
+	sw := ui.SessionSwitch{Snapshot: snap}
+	curProvider := ProviderKind(rootAgent.Provider)
+	curModel := rootAgent.Provider.Model()
+	if snap.Summary.Provider != curProvider || snap.Summary.Model != curModel {
+		sw.Warning = fmt.Sprintf(
+			"note: saved with %s/%s, now running %s/%s — messages are provider-agnostic, tools may differ",
+			snap.Summary.Provider, snap.Summary.Model, curProvider, curModel)
+	}
+	return sw, nil
 }
 
 // switchProvider replaces the root agent's provider mid-session and

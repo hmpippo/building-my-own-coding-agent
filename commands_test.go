@@ -93,6 +93,18 @@ func TestLoadConversationRejectsBadFiles(t *testing.T) {
 	}
 }
 
+func TestSessionCommandsRegistered(t *testing.T) {
+	if _, ok := commands["sessions"]; !ok {
+		t.Error("/sessions command not registered")
+	}
+	if _, ok := commands["new"]; !ok {
+		t.Error("/new command not registered")
+	}
+	if _, ok := commands["clear"]; ok {
+		t.Error("/clear should be replaced by /new")
+	}
+}
+
 func TestResolveConversationPath(t *testing.T) {
 	if got := resolveConversationPath(""); got != conversationDefault {
 		t.Errorf("empty arg = %q, want default %q", got, conversationDefault)

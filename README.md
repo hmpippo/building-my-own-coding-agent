@@ -237,7 +237,8 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/model [name]` | Show current model or change it (provider-aware suggestions) |
 | `/tokens` | Show cumulative input/output tokens and estimated cost |
 | `/debug [on\|off\|clear]` | Toggle the live debug panel (provider calls, tool dispatch, compaction) |
-| `/clear` | Wipe conversation history |
+| `/sessions` | Browse saved sessions and resume one |
+| `/new` | Start a new session (current one is saved in `.harness/threads/`) |
 | `/save [path]` | Save the conversation as JSON (default `.harness_session.json`) |
 | `/load [path]` | Replace the conversation with a saved JSON file |
 | `/tools` | List registered tools |
