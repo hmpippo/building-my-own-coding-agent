@@ -105,6 +105,24 @@ func TestSessionCommandsRegistered(t *testing.T) {
 	}
 }
 
+func TestCommandOutputModalHeuristic(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"one line", "verbose: on\n", false},
+		{"two short lines", "provider: openai\nwarning: key not set\n", false},
+		{"three lines", "line one\nline two\nline three\n", true},
+		{"one long line", strings.Repeat("x", inlineMaxBytes+1) + "\n", true},
+	}
+	for _, tc := range cases {
+		if got := commandOutputShouldOpenModal(tc.text); got != tc.want {
+			t.Errorf("%s: commandOutputShouldOpenModal = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestResolveConversationPath(t *testing.T) {
 	if got := resolveConversationPath(""); got != conversationDefault {
 		t.Errorf("empty arg = %q, want default %q", got, conversationDefault)

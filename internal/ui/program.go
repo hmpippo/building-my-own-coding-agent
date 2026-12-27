@@ -123,6 +123,14 @@ type MouseModeMsg struct{ Enabled bool }
 // the /sessions slash command.
 type SessionsOpenMsg struct{}
 
+// CommandOutputMsg carries a slash command's captured output to the TUI, to
+// be shown in the scrollable command-result modal. Sent by runCommand when
+// the output is too large for an inline scrollback ack.
+type CommandOutputMsg struct {
+	Title string
+	Body  string
+}
+
 // NewSessionMsg tells the TUI to reset its scrollback after /new rotated
 // the agent to a fresh session. Sent by the /new slash command.
 type NewSessionMsg struct{}
@@ -243,6 +251,14 @@ type harness struct {
 	sessionErr   error
 	sessionBusy  bool
 
+	// command-result modal state. Like sessionsOpen, independent of
+	// modelState: the agentDoneMsg that follows a slash command must not
+	// close the popup. Body is kept raw so a resize can re-wrap it.
+	commandResultOpen  bool
+	commandResultTitle string
+	commandResultBody  string
+	resultView         viewport.Model
+
 	// banner is the original startup banner text so resetting the scrollback
 	// (resume / new session) can re-render it without re-capturing terminal width.
 	banner string
@@ -270,6 +286,8 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 	dv := viewport.New(80, debugPanelHeight-2)
 	dv.SetContent(Dimmed("(no debug events yet)"))
 
+	rv := viewport.New(80, 20)
+
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("36")).Bold(true)
@@ -281,6 +299,7 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 		input:        ti,
 		viewport:     vp,
 		debugView:    dv,
+		resultView:   rv,
 		spinner:      sp,
 		history:      loadHistory(),
 		histIdx:      -1,
@@ -377,6 +396,9 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Without this, lines wrapped at the old width stay that way after
 		// a resize — fine when the terminal grew, ugly when it shrank.
 		m.setConversationContent()
+		if m.commandResultOpen {
+			m.renderCommandResult()
+		}
 		// Re-wrap the debug panel/modal to the new size. Cheap and matters
 		// most for detail mode, where lines were wrapped at the old width.
 		if debug.Enabled() {
@@ -437,6 +459,11 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
+		if m.commandResultOpen {
+			var cmd tea.Cmd
+			m.resultView, cmd = m.resultView.Update(msg)
+			return m, cmd
+		}
 		// Mouse only matters when the bottom panel is on screen. The modal
 		// hides it; in detail mode we ignore clicks entirely.
 		if !debug.Enabled() || m.debugMode == debugDetail {
@@ -471,6 +498,17 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.EnableMouseCellMotion
 		}
 		return m, tea.DisableMouse
+
+	case CommandOutputMsg:
+		if msg.Body == "" {
+			return m, nil
+		}
+		m.commandResultOpen = true
+		m.commandResultTitle = msg.Title
+		m.commandResultBody = msg.Body
+		m.layout()
+		m.renderCommandResult()
+		return m, nil
 
 	case SessionsOpenMsg:
 		if m.sessionsOpen || m.sessionHooks.List == nil {
@@ -546,6 +584,9 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			return m, nil
+		}
+		if m.commandResultOpen {
+			return m.updateCommandResult(msg)
 		}
 		if m.state == stateAwaitingApproval {
 			return m.updateApproval(msg)
@@ -718,11 +759,17 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// the conversation. A timestamped divider above each turn gives an
 		// obvious "this is a new prompt" marker — without it, tool log
 		// lines and assistant text all run together visually.
-		m.output.WriteString("\n" + renderTurnHeader(m.viewport.Width) + "\n")
-		m.output.WriteString(renderSubmittedPrompt(text) + "\n")
-		m.setConversationContent()
-		m.viewport.GotoBottom()
-		m.followBottom = true
+		//
+		// Slash commands skip the echo: their output either opens in the
+		// result modal or is a self-describing inline ack, so echoing the
+		// command line would only add clutter to the conversation.
+		if !strings.HasPrefix(text, "/") {
+			m.output.WriteString("\n" + renderTurnHeader(m.viewport.Width) + "\n")
+			m.output.WriteString(renderSubmittedPrompt(text) + "\n")
+			m.setConversationContent()
+			m.viewport.GotoBottom()
+			m.followBottom = true
+		}
 		m.input.SetValue("")
 		m.rememberInput(text)
 		m.state = stateRunning
@@ -1026,6 +1073,8 @@ func (m *harness) layout() {
 		// + 2 rows for title + separator.
 		m.debugView.Width = max(modalW-4, 20)
 		m.debugView.Height = max(modalH-4, 4)
+		m.resultView.Width = max(modalW-4, 20)
+		m.resultView.Height = max(modalH-4, 4)
 		return
 	}
 
@@ -1041,12 +1090,14 @@ func (m *harness) layout() {
 	m.debugView.Height = max(debugPanelHeight-2, 1)
 }
 
-// inModal reports whether the current state should render a centered
-// full-screen modal in place of the normal viewport+input layout. Two
-// callers: the debug detail view (Enter on a panel entry) and the
-// approval-with-diff flow (write_file proposal).
+// inModal reports whether the state should render a centered full-screen
+// modal in place of the normal viewport+input layout: the sessions picker,
+// the command-result view, the debug detail view, or approval-with-diff.
 func (m *harness) inModal() bool {
 	if m.sessionsOpen {
+		return true
+	}
+	if m.commandResultOpen {
 		return true
 	}
 	if m.debugMode == debugDetail && debug.Enabled() {
@@ -1077,6 +1128,35 @@ func (m *harness) modalSize() (int, int) {
 		h = debugModalMinHeight
 	}
 	return w, h
+}
+
+// renderCommandResult re-wraps the captured command output to the modal
+// viewport width and starts at the top. Called when the modal opens and on
+// terminal resize so long lines snap to the new width.
+func (m *harness) renderCommandResult() {
+	body := strings.TrimRight(m.commandResultBody, "\n")
+	if w := m.resultView.Width; w > 0 {
+		body = lipgloss.NewStyle().Width(w).Render(body)
+	}
+	m.resultView.SetContent(body)
+	m.resultView.GotoTop()
+}
+
+// updateCommandResult handles keys while the command-result modal is open.
+// esc/enter/q close it; everything else (arrows, j/k, pgup/pgdn, home/end)
+// goes to the viewport so long dumps can be scrolled.
+func (m harness) updateCommandResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "enter", "q", "ctrl+c":
+		m.commandResultOpen = false
+		m.commandResultTitle = ""
+		m.commandResultBody = ""
+		m.layout()
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.resultView, cmd = m.resultView.Update(msg)
+	return m, cmd
 }
 
 // refreshDebugContent re-renders the debug ring into the debug viewport.
@@ -1447,6 +1527,9 @@ func (m harness) View() string {
 	if m.sessionsOpen {
 		return m.viewSessionsModal()
 	}
+	if m.commandResultOpen {
+		return m.viewCommandResultModal()
+	}
 	if m.state == stateAwaitingApproval && m.approvalDetail != "" {
 		return m.viewApprovalModal()
 	}
@@ -1463,6 +1546,38 @@ func (m harness) View() string {
 	}
 	parts = append(parts, m.inputArea())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// viewCommandResultModal renders a slash command's captured output in a
+// centered, scrollable modal. Same chrome as the debug detail modal; the
+// title is the command line that produced the output.
+func (m harness) viewCommandResultModal() string {
+	modalW, modalH := m.modalSize()
+
+	titleStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("36")).Bold(true)
+	sep := lipgloss.NewStyle().Foreground(lipgloss.Color("240")).
+		Render(strings.Repeat("─", max(modalW-4, 1)))
+
+	inner := titleStyle.Render(m.commandResultTitle) + "\n" + sep + "\n" + m.resultView.View()
+
+	modal := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("36")).
+		Padding(0, 1).
+		Width(modalW).
+		Height(modalH).
+		Render(inner)
+
+	hint := Dimmed("  esc / enter: close · ↑/↓ or j/k: scroll · pgup/pgdn: page · home/end: top/bottom")
+	modalLine := lipgloss.PlaceHorizontal(m.width, lipgloss.Center, modal)
+	hintLine := lipgloss.PlaceHorizontal(m.width, lipgloss.Center, hint)
+	content := modalLine + "\n" + hintLine
+
+	pad := (m.height - lipgloss.Height(content)) / 2
+	if pad < 0 {
+		pad = 0
+	}
+	return strings.Repeat("\n", pad) + content
 }
 
 // viewApprovalModal renders the full-screen modal that takes over while

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,7 +26,7 @@ import (
 type command struct {
 	description string
 	usage       string // optional; falls back to "/name"
-	run         func(args string)
+	run         func(args string, out io.Writer)
 }
 
 var commands = map[string]command{}
@@ -41,6 +43,7 @@ func init() {
 	commands["new"] = command{description: "start a new session (current one is saved)", run: cmdNew}
 	commands["sessions"] = command{description: "browse saved sessions and resume one", run: cmdSessions}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
+	commands["context"] = command{description: "show the AGENTS.md project context added to the system prompt", run: cmdContext}
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
 	commands["compact"] = command{
 		description: "run compaction now (optionally with a specific strategy)",
@@ -90,25 +93,25 @@ type tokenReporter interface {
 	EstimatedCostUSD() float64
 }
 
-func cmdTokens(_ string) {
+func cmdTokens(_ string, out io.Writer) {
 	stats, ok := rootAgent.Provider.(tokenReporter)
 	if !ok {
-		fmt.Println(ui.Dimmed("this provider doesn't report token usage"))
+		fmt.Fprintln(out, ui.Dimmed("this provider doesn't report token usage"))
 		return
 	}
 	u := stats.TotalUsage()
 	cost := stats.EstimatedCostUSD()
-	fmt.Println(ui.Dimmed("session usage:"))
-	fmt.Printf("  input          %s\n", ui.Cyan(formatThousands(u.InputTokens)))
-	fmt.Printf("  output         %s\n", ui.Cyan(formatThousands(u.OutputTokens)))
+	fmt.Fprintln(out, ui.Dimmed("session usage:"))
+	fmt.Fprintf(out, "  input          %s\n", ui.Cyan(formatThousands(u.InputTokens)))
+	fmt.Fprintf(out, "  output         %s\n", ui.Cyan(formatThousands(u.OutputTokens)))
 	if u.CacheCreationTokens > 0 || u.CacheReadTokens > 0 {
-		fmt.Printf("  cache write    %s\n", ui.Cyan(formatThousands(u.CacheCreationTokens)))
-		fmt.Printf("  cache read     %s\n", ui.Cyan(formatThousands(u.CacheReadTokens)))
+		fmt.Fprintf(out, "  cache write    %s\n", ui.Cyan(formatThousands(u.CacheCreationTokens)))
+		fmt.Fprintf(out, "  cache read     %s\n", ui.Cyan(formatThousands(u.CacheReadTokens)))
 	}
 	if cost >= 0 {
-		fmt.Printf("  est. cost      %s\n", ui.Cyan(fmt.Sprintf("$%.4f", cost)))
+		fmt.Fprintf(out, "  est. cost      %s\n", ui.Cyan(fmt.Sprintf("$%.4f", cost)))
 	} else {
-		fmt.Printf("  est. cost      %s\n", ui.Dimmed("(unknown model — no rate)"))
+		fmt.Fprintf(out, "  est. cost      %s\n", ui.Dimmed("(unknown model — no rate)"))
 	}
 }
 
@@ -123,8 +126,19 @@ func formatThousands(n int) string {
 	return formatThousands(n/1000) + "," + fmt.Sprintf("%03d", n%1000)
 }
 
+// inlineMaxLines/inlineMaxBytes decide whether captured command output goes
+// to the scrollback (short acks, errors) or opens in the result modal.
+const (
+	inlineMaxLines = 2
+	inlineMaxBytes = 400
+)
+
 // runCommand handles a line that starts with "/". Returns true if handled,
 // false if the line should fall through to the model as a normal message.
+//
+// Command output is captured into a buffer first: short replies print to the
+// scrollback, while larger output (listings, payload dumps, previews) opens
+// in the result modal so the conversation isn't buried under command noise.
 func runCommand(line string) bool {
 	if !strings.HasPrefix(line, "/") {
 		return false
@@ -140,24 +154,45 @@ func runCommand(line string) bool {
 		fmt.Printf("unknown command: /%s (try /help)\n", name)
 		return true
 	}
-	c.run(args)
+	var buf bytes.Buffer
+	c.run(args, &buf)
+	text := buf.String()
+	if text == "" {
+		return true
+	}
+	if activeProgram != nil && commandOutputShouldOpenModal(text) {
+		activeProgram.Send(ui.CommandOutputMsg{
+			Title: strings.TrimSpace(line),
+			Body:  text,
+		})
+		return true
+	}
+	fmt.Fprint(os.Stdout, text)
 	return true
 }
 
-func cmdHelp(_ string) {
+func commandOutputShouldOpenModal(text string) bool {
+	if len(text) > inlineMaxBytes {
+		return true
+	}
+	trimmed := strings.TrimRight(text, "\n")
+	return strings.Count(trimmed, "\n")+1 > inlineMaxLines
+}
+
+func cmdHelp(_ string, out io.Writer) {
 	names := make([]string, 0, len(commands))
 	for n := range commands {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	fmt.Println(ui.Dimmed("available commands:"))
+	fmt.Fprintln(out, ui.Dimmed("available commands:"))
 	for _, n := range names {
 		c := commands[n]
 		display := "/" + n
 		if c.usage != "" {
 			display = c.usage
 		}
-		fmt.Printf("  %-22s %s\n", display, ui.Dimmed(c.description))
+		fmt.Fprintf(out, "  %-22s %s\n", display, ui.Dimmed(c.description))
 	}
 }
 
@@ -191,36 +226,36 @@ var knownModels = map[string][]string{
 	},
 }
 
-func cmdModel(args string) {
+func cmdModel(args string, out io.Writer) {
 	kind := ProviderKind(rootAgent.Provider)
 	if args == "" {
-		fmt.Printf("current: %s  %s\n", ui.Cyan(rootAgent.Provider.Model()), ui.Dimmed("("+kind+")"))
+		fmt.Fprintf(out, "current: %s  %s\n", ui.Cyan(rootAgent.Provider.Model()), ui.Dimmed("("+kind+")"))
 		if models, ok := knownModels[kind]; ok {
-			fmt.Println(ui.Dimmed("suggestions:"))
+			fmt.Fprintln(out, ui.Dimmed("suggestions:"))
 			for _, m := range models {
-				fmt.Printf("  %s\n", m)
+				fmt.Fprintf(out, "  %s\n", m)
 			}
 		}
-		fmt.Println(ui.Dimmed("(or pass any model id — validated on next call)"))
+		fmt.Fprintln(out, ui.Dimmed("(or pass any model id — validated on next call)"))
 		return
 	}
 	rootAgent.Provider.SetModel(args)
 	if activeSessions != nil {
 		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
 	}
-	fmt.Printf("model: %s\n", ui.Cyan(args))
+	fmt.Fprintf(out, "model: %s\n", ui.Cyan(args))
 }
 
-func cmdProvider(args string) {
+func cmdProvider(args string, out io.Writer) {
 	if args == "" {
-		fmt.Printf("current: %s  %s\n",
+		fmt.Fprintf(out, "current: %s  %s\n",
 			ui.Cyan(ProviderKind(rootAgent.Provider)),
 			ui.Dimmed("(model: "+rootAgent.Provider.Model()+")"))
-		fmt.Println(ui.Dimmed("choices:"))
+		fmt.Fprintln(out, ui.Dimmed("choices:"))
 		for _, p := range KnownProviders {
-			fmt.Printf("  %s\n", p)
+			fmt.Fprintf(out, "  %s\n", p)
 		}
-		fmt.Println(ui.Dimmed("usage: /provider <name> [model]"))
+		fmt.Fprintln(out, ui.Dimmed("usage: /provider <name> [model]"))
 		return
 	}
 	// Optional second token = model id to set on the new provider.
@@ -231,17 +266,17 @@ func cmdProvider(args string) {
 		model = parts[1]
 	}
 	if err := switchProvider(name, model); err != nil {
-		fmt.Printf("provider: %v\n", err)
+		fmt.Fprintf(out, "provider: %v\n", err)
 		return
 	}
 	if activeSessions != nil {
 		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
 	}
-	fmt.Printf("provider: %s  %s\n",
+	fmt.Fprintf(out, "provider: %s  %s\n",
 		ui.Cyan(ProviderKind(rootAgent.Provider)),
 		ui.Dimmed("(model: "+rootAgent.Provider.Model()+")"))
 	if env := apiKeyEnv(name); env != "" && !apiKeySet(name) {
-		fmt.Println(ui.Dimmed("warning: " + env + " is not set; the next call will fail"))
+		fmt.Fprintln(out, ui.Dimmed("warning: "+env+" is not set; the next call will fail"))
 	}
 }
 
@@ -265,14 +300,14 @@ func apiKeyEnv(provider string) string {
 	}
 }
 
-func cmdPermissions(args string) {
+func cmdPermissions(args string, out io.Writer) {
 	if activePermissions == nil {
-		fmt.Println(ui.Dimmed("permissions: no policy configured"))
+		fmt.Fprintln(out, ui.Dimmed("permissions: no policy configured"))
 		return
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
-		showPermissions()
+		showPermissions(out)
 		return
 	}
 	switch strings.ToLower(fields[0]) {
@@ -293,50 +328,50 @@ func cmdPermissions(args string) {
 				continue
 			}
 			if _, ok := rootAgent.Tools.Get(n); !ok {
-				fmt.Printf("permissions: unknown tool %q (try /tools)\n", n)
+				fmt.Fprintf(out, "permissions: unknown tool %q (try /tools)\n", n)
 				return
 			}
 			seen[n] = true
 			names = append(names, n)
 		}
 		if len(names) == 0 {
-			fmt.Println(ui.Dimmed("usage: /permissions allowlist <tool,tool,...>"))
+			fmt.Fprintln(out, ui.Dimmed("usage: /permissions allowlist <tool,tool,...>"))
 			return
 		}
 		sort.Strings(names)
 		activePermissions.Set(permission.AllowList{Names: names, Confirm: permissionConfirm})
 	default:
-		fmt.Printf("permissions: unknown policy %q\n", fields[0])
-		permissionsUsage()
+		fmt.Fprintf(out, "permissions: unknown policy %q\n", fields[0])
+		permissionsUsage(out)
 		return
 	}
-	fmt.Printf("permissions: %s\n", ui.Cyan(activePermissions.Name()))
+	fmt.Fprintf(out, "permissions: %s\n", ui.Cyan(activePermissions.Name()))
 }
 
-func showPermissions() {
-	fmt.Printf("permissions: %s\n", ui.Cyan(activePermissions.Name()))
+func showPermissions(out io.Writer) {
+	fmt.Fprintf(out, "permissions: %s\n", ui.Cyan(activePermissions.Name()))
 	switch cur := activePermissions.Current().(type) {
 	case *permission.AskOnce:
 		if approved := cur.Approved(); len(approved) > 0 {
-			fmt.Printf("  approved this session: %s\n", strings.Join(approved, ", "))
+			fmt.Fprintf(out, "  approved this session: %s\n", strings.Join(approved, ", "))
 		}
 	case permission.AlwaysAllow:
-		fmt.Println(ui.Dimmed("  tool calls run without asking"))
+		fmt.Fprintln(out, ui.Dimmed("  tool calls run without asking"))
 	}
-	permissionsUsage()
+	permissionsUsage(out)
 }
 
-func permissionsUsage() {
-	fmt.Println(ui.Dimmed("usage: /permissions [ask|allow|once|allowlist tool,tool]"))
+func permissionsUsage(out io.Writer) {
+	fmt.Fprintln(out, ui.Dimmed("usage: /permissions [ask|allow|once|allowlist tool,tool]"))
 }
 
 // cmdNew ends the current session and rotates to a fresh one. Everything is
 // already on disk, so this only appends the end marker and detaches the
 // writer; the next user message lazily creates a new session file.
-func cmdNew(_ string) {
+func cmdNew(_ string, out io.Writer) {
 	if activeSessions != nil {
 		if err := activeSessions.NewSession(); err != nil {
-			fmt.Printf("new session: %v\n", err)
+			fmt.Fprintf(out, "new session: %v\n", err)
 		}
 	}
 	clearRootMessagesSilent()
@@ -346,27 +381,27 @@ func cmdNew(_ string) {
 		activeProgram.Send(ui.NewSessionMsg{})
 		return
 	}
-	fmt.Println(ui.Dimmed("started a new session (previous conversation saved)"))
+	fmt.Fprintln(out, ui.Dimmed("started a new session (previous conversation saved)"))
 }
 
 // cmdSessions opens the session picker modal in the TUI. Without a program
 // (tests / headless), fall back to a plain listing.
-func cmdSessions(_ string) {
+func cmdSessions(_ string, out io.Writer) {
 	if activeProgram != nil {
 		activeProgram.Send(ui.SessionsOpenMsg{})
 		return
 	}
 	if activeSessions == nil {
-		fmt.Println(ui.Dimmed("session persistence is not available"))
+		fmt.Fprintln(out, ui.Dimmed("session persistence is not available"))
 		return
 	}
 	list, err := activeSessions.List()
 	if err != nil {
-		fmt.Printf("sessions: %v\n", err)
+		fmt.Fprintf(out, "sessions: %v\n", err)
 		return
 	}
 	if len(list) == 0 {
-		fmt.Println(ui.Dimmed("no saved sessions yet"))
+		fmt.Fprintln(out, ui.Dimmed("no saved sessions yet"))
 		return
 	}
 	activeID := activeSessions.ActiveID()
@@ -375,12 +410,24 @@ func cmdSessions(_ string) {
 		if s.ID == activeID {
 			marker = "●"
 		}
-		fmt.Printf("%s %s  %s  %s\n", marker, ui.Cyan(s.ID), s.Title, ui.Dimmed(session.FormatSummaryLine(s)))
+		fmt.Fprintf(out, "%s %s  %s  %s\n", marker, ui.Cyan(s.ID), s.Title, ui.Dimmed(session.FormatSummaryLine(s)))
 	}
 }
 
-func cmdTools(_ string) {
-	fmt.Println(ui.Dimmed("tools available:"))
+// cmdContext prints what loadAgentsContext() returns. It re-reads AGENTS.md
+// from disk rather than showing the startup snapshot, so the output reflects
+// the file as it is now.
+func cmdContext(_ string, out io.Writer) {
+	ctx := loadAgentsContext()
+	if ctx == "" {
+		fmt.Fprintln(out, ui.Dimmed("no AGENTS.md in the working directory — nothing added to the system prompt"))
+		return
+	}
+	fmt.Fprint(out, ctx)
+}
+
+func cmdTools(_ string, out io.Writer) {
+	fmt.Fprintln(out, ui.Dimmed("tools available:"))
 	for _, def := range rootAgent.Tools.Definitions() {
 		origin := ""
 		// Type-assert the registered Tool to detect MCP-backed ones. Local
@@ -391,39 +438,39 @@ func cmdTools(_ string) {
 				origin = " " + ui.Dimmed("(mcp)")
 			}
 		}
-		fmt.Printf("  %s%s  %s\n", ui.Cyan(def.Name), origin, ui.Dimmed(def.Description))
+		fmt.Fprintf(out, "  %s%s  %s\n", ui.Cyan(def.Name), origin, ui.Dimmed(def.Description))
 	}
 }
 
 // cmdSubagents lists registered subagent types and, separately, any that
 // are currently running. The active list is empty when nothing is in flight.
-func cmdSubagents(_ string) {
+func cmdSubagents(_ string, out io.Writer) {
 	all := subagent.Default.All()
 	if len(all) == 0 {
-		fmt.Println(ui.Dimmed("no subagents registered"))
+		fmt.Fprintln(out, ui.Dimmed("no subagents registered"))
 	} else {
-		fmt.Println(ui.Dimmed("registered subagents:"))
+		fmt.Fprintln(out, ui.Dimmed("registered subagents:"))
 		for _, s := range all {
-			fmt.Printf("  %s  %s\n", ui.Cyan(s.Name()), ui.Dimmed(s.Description()))
+			fmt.Fprintf(out, "  %s  %s\n", ui.Cyan(s.Name()), ui.Dimmed(s.Description()))
 		}
 	}
 
 	active := subagent.Active()
 	if len(active) == 0 {
-		fmt.Println(ui.Dimmed("currently running: (none)"))
+		fmt.Fprintln(out, ui.Dimmed("currently running: (none)"))
 		return
 	}
-	fmt.Println(ui.Dimmed("currently running:"))
+	fmt.Fprintln(out, ui.Dimmed("currently running:"))
 	for name, n := range active {
 		if n == 1 {
-			fmt.Printf("  %s\n", ui.Cyan(name))
+			fmt.Fprintf(out, "  %s\n", ui.Cyan(name))
 		} else {
-			fmt.Printf("  %s ×%d\n", ui.Cyan(name), n)
+			fmt.Fprintf(out, "  %s ×%d\n", ui.Cyan(name), n)
 		}
 	}
 }
 
-func cmdCompact(args string) {
+func cmdCompact(args string, out io.Writer) {
 	strategy := rootAgent.Compactor
 	switch strings.ToLower(args) {
 	case "":
@@ -437,24 +484,24 @@ func cmdCompact(args string) {
 	case "none":
 		strategy = compact.NoCompaction{}
 	default:
-		fmt.Printf("unknown strategy: %s (try sliding, token, summarize, or none)\n", args)
+		fmt.Fprintf(out, "unknown strategy: %s (try sliding, token, summarize, or none)\n", args)
 		return
 	}
 
 	before := rootAgent.Messages()
 	compacted, err := strategy.Compact(context.Background(), before)
 	if err != nil {
-		fmt.Printf("compaction error: %v\n", err)
+		fmt.Fprintf(out, "compaction error: %v\n", err)
 		return
 	}
 	rootAgent.SetMessages(compacted)
-	fmt.Println(ui.Dimmed(fmt.Sprintf("compacted: %d → %d messages", len(before), len(compacted))))
+	fmt.Fprintln(out, ui.Dimmed(fmt.Sprintf("compacted: %d → %d messages", len(before), len(compacted))))
 	if rootAgent.Verbose && len(before) != len(compacted) {
-		ui.PrintCompaction(before, compacted)
+		ui.PrintCompaction(out, before, compacted)
 	}
 }
 
-func cmdVerbose(args string) {
+func cmdVerbose(args string, out io.Writer) {
 	switch strings.ToLower(args) {
 	case "":
 		rootAgent.Verbose = !rootAgent.Verbose
@@ -463,17 +510,17 @@ func cmdVerbose(args string) {
 	case "off", "false", "no":
 		rootAgent.Verbose = false
 	default:
-		fmt.Printf("unknown value: %s (try on/off)\n", args)
+		fmt.Fprintf(out, "unknown value: %s (try on/off)\n", args)
 		return
 	}
 	state := "off"
 	if rootAgent.Verbose {
 		state = "on"
 	}
-	fmt.Printf("verbose: %s\n", state)
+	fmt.Fprintf(out, "verbose: %s\n", state)
 }
 
-func cmdDebug(args string) {
+func cmdDebug(args string, out io.Writer) {
 	parts := strings.Fields(args)
 	verb := ""
 	rest := ""
@@ -493,33 +540,33 @@ func cmdDebug(args string) {
 		debug.SetEnabled(false)
 	case "clear":
 		debug.Clear()
-		fmt.Println(ui.Dimmed("debug log cleared"))
+		fmt.Fprintln(out, ui.Dimmed("debug log cleared"))
 		notifyDebugUI()
 		return
 	case "ls", "list":
-		cmdDebugList()
+		cmdDebugList(out)
 		return
 	case "show", "dump":
-		cmdDebugShow(rest)
+		cmdDebugShow(rest, out)
 		return
 	default:
-		fmt.Printf("unknown value: %s (try on/off/clear/ls/show)\n", verb)
+		fmt.Fprintf(out, "unknown value: %s (try on/off/clear/ls/show)\n", verb)
 		return
 	}
 	state := "off"
 	if debug.Enabled() {
 		state = "on"
 	}
-	fmt.Printf("debug: %s\n", state)
+	fmt.Fprintf(out, "debug: %s\n", state)
 	notifyDebugUI()
 }
 
 // cmdDebugList prints every event currently in the ring, one per line, with
 // a marker for events that have an inspectable payload.
-func cmdDebugList() {
+func cmdDebugList(out io.Writer) {
 	events := debug.Snapshot()
 	if len(events) == 0 {
-		fmt.Println(ui.Dimmed("debug log is empty"))
+		fmt.Fprintln(out, ui.Dimmed("debug log is empty"))
 		return
 	}
 	for _, e := range events {
@@ -527,19 +574,19 @@ func cmdDebugList() {
 		if e.Payload != "" {
 			marker = "•"
 		}
-		fmt.Printf("  %s #%-4d %s %-10s %s\n",
+		fmt.Fprintf(out, "  %s #%-4d %s %-10s %s\n",
 			marker,
 			e.ID,
 			ui.Dimmed(e.Time.Format("15:04:05.000")),
 			e.Source,
 			e.Message)
 	}
-	fmt.Println(ui.Dimmed(fmt.Sprintf("%d events (• = has payload). use /debug show <id> for full content.", len(events))))
+	fmt.Fprintln(out, ui.Dimmed(fmt.Sprintf("%d events (• = has payload). use /debug show <id> for full content.", len(events))))
 }
 
 // cmdDebugShow dumps a single event's full payload to scrollback. With no
 // argument it shows the most recent event that has a payload.
-func cmdDebugShow(idStr string) {
+func cmdDebugShow(idStr string, out io.Writer) {
 	var (
 		e  debug.Event
 		ok bool
@@ -547,32 +594,32 @@ func cmdDebugShow(idStr string) {
 	if idStr == "" {
 		e, ok = debug.Latest()
 		if !ok {
-			fmt.Println(ui.Dimmed("debug log is empty"))
+			fmt.Fprintln(out, ui.Dimmed("debug log is empty"))
 			return
 		}
 	} else {
 		id, err := strconv.ParseUint(idStr, 10, 64)
 		if err != nil {
-			fmt.Printf("not a valid id: %s\n", idStr)
+			fmt.Fprintf(out, "not a valid id: %s\n", idStr)
 			return
 		}
 		e, ok = debug.FindByID(id)
 		if !ok {
-			fmt.Printf("no event with id #%d (it may have aged out of the ring)\n", id)
+			fmt.Fprintf(out, "no event with id #%d (it may have aged out of the ring)\n", id)
 			return
 		}
 	}
 	header := fmt.Sprintf("#%d  %s  %s  %s",
 		e.ID, e.Time.Format("15:04:05.000"), e.Source, e.Message)
-	fmt.Println(ui.Cyan(header))
+	fmt.Fprintln(out, ui.Cyan(header))
 	if e.Payload == "" {
-		fmt.Println(ui.Dimmed("(no payload)"))
+		fmt.Fprintln(out, ui.Dimmed("(no payload)"))
 		return
 	}
-	// Reuse the modal's JSON-aware highlighter so /debug show in scrollback
-	// reads as nicely as the modal does. No wrap (width=0) — let the
-	// scrollback viewport do its own thing.
-	fmt.Println(ui.HighlightPayload(e.Payload, 0))
+	// Reuse the modal's JSON-aware highlighter so /debug show reads as nicely
+	// inline as it does in a popup. No wrap (width=0) — the scrollback or
+	// result viewport does its own wrapping.
+	fmt.Fprintln(out, ui.HighlightPayload(e.Payload, 0))
 }
 
 // cmdExit asks the TUI to shut down gracefully. It sends a message instead
@@ -580,7 +627,7 @@ func cmdDebugShow(idStr string) {
 // terminal in raw mode) and instead of Program.Quit directly, so the shutdown
 // summary gets a chance to run with a visible spinner — the same path ctrl-d
 // takes. A second ctrl-c/ctrl-d while it runs skips the summary.
-func cmdExit(_ string) {
+func cmdExit(_ string, _ io.Writer) {
 	if activeProgram != nil {
 		// FromCommand tells the TUI that "running" here means the command
 		// dispatcher, not an agent turn, so the summary is safe to run.
@@ -591,26 +638,26 @@ func cmdExit(_ string) {
 // cmdCopy copies assistant text straight from the message history. Reading
 // the raw blocks instead of the rendered scrollback keeps ANSI escapes, turn
 // dividers, and tool logs out of the clipboard.
-func cmdCopy(args string) {
+func cmdCopy(args string, out io.Writer) {
 	n := 1
 	if args != "" {
 		v, err := strconv.Atoi(args)
 		if err != nil || v < 1 {
-			fmt.Println(ui.Dimmed("usage: /copy [n]  (n counts assistant replies, newest first)"))
+			fmt.Fprintln(out, ui.Dimmed("usage: /copy [n]  (n counts assistant replies, newest first)"))
 			return
 		}
 		n = v
 	}
 	text, err := lastAssistantText(rootAgent.Messages(), n)
 	if err != nil {
-		fmt.Printf("copy: %v\n", err)
+		fmt.Fprintf(out, "copy: %v\n", err)
 		return
 	}
 	if err := ui.CopyToClipboard(text); err != nil {
-		fmt.Printf("copy: %v\n", err)
+		fmt.Fprintf(out, "copy: %v\n", err)
 		return
 	}
-	fmt.Printf("copied %s to the clipboard\n", ui.Cyan(fmt.Sprintf("%d chars", len([]rune(text)))))
+	fmt.Fprintf(out, "copied %s to the clipboard\n", ui.Cyan(fmt.Sprintf("%d chars", len([]rune(text)))))
 }
 
 // lastAssistantText returns the nth-newest assistant message's text blocks,
@@ -652,7 +699,7 @@ var mouseEnabled = true
 // cmdMouse toggles terminal mouse reporting. On (the default) enables
 // click-to-select in the debug panel; holding Option (macOS) or Shift still
 // selects text in most terminals. Off lets the terminal drag-select natively.
-func cmdMouse(args string) {
+func cmdMouse(args string, out io.Writer) {
 	switch strings.ToLower(strings.TrimSpace(args)) {
 	case "":
 		mouseEnabled = !mouseEnabled
@@ -661,16 +708,16 @@ func cmdMouse(args string) {
 	case "off", "false", "no":
 		mouseEnabled = false
 	default:
-		fmt.Println(ui.Dimmed("usage: /mouse [on|off]"))
+		fmt.Fprintln(out, ui.Dimmed("usage: /mouse [on|off]"))
 		return
 	}
 	if activeProgram != nil {
 		activeProgram.Send(ui.MouseModeMsg{Enabled: mouseEnabled})
 	}
 	if mouseEnabled {
-		fmt.Println(ui.Dimmed("mouse: on — click debug events; hold Option/Shift to select text"))
+		fmt.Fprintln(out, ui.Dimmed("mouse: on — click debug events; hold Option/Shift to select text"))
 	} else {
-		fmt.Println(ui.Dimmed("mouse: off — drag to select and copy as usual"))
+		fmt.Fprintln(out, ui.Dimmed("mouse: off — drag to select and copy as usual"))
 	}
 }
 
@@ -738,10 +785,10 @@ func loadConversation(path string) (conversationDoc, error) {
 	return doc, nil
 }
 
-func cmdSaveConversationHistory(args string) {
+func cmdSaveConversationHistory(args string, out io.Writer) {
 	msgs := rootAgent.Messages()
 	if len(msgs) == 0 {
-		fmt.Println(ui.Dimmed("nothing to save"))
+		fmt.Fprintln(out, ui.Dimmed("nothing to save"))
 		return
 	}
 	path := resolveConversationPath(strings.TrimSpace(args))
@@ -753,36 +800,36 @@ func cmdSaveConversationHistory(args string) {
 		Messages: msgs,
 	}
 	if err := saveConversation(path, doc); err != nil {
-		fmt.Printf("save: %v\n", err)
+		fmt.Fprintf(out, "save: %v\n", err)
 		return
 	}
-	fmt.Printf("saved %s to %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(msgs))), path)
+	fmt.Fprintf(out, "saved %s to %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(msgs))), path)
 }
 
-func cmdLoadConversationHistory(args string) {
+func cmdLoadConversationHistory(args string, out io.Writer) {
 	path := resolveConversationPath(strings.TrimSpace(args))
 	doc, err := loadConversation(path)
 	if err != nil {
-		fmt.Printf("load: %v\n", err)
+		fmt.Fprintf(out, "load: %v\n", err)
 		return
 	}
 	// Unconditional replace: /load means "make this the conversation".
 	rootAgent.SetMessages(doc.Messages)
-	fmt.Printf("loaded %s from %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(doc.Messages))), path)
+	fmt.Fprintf(out, "loaded %s from %s\n", ui.Cyan(fmt.Sprintf("%d messages", len(doc.Messages))), path)
 	if doc.Provider != ProviderKind(rootAgent.Provider) {
-		fmt.Println(ui.Dimmed(fmt.Sprintf(
+		fmt.Fprintln(out, ui.Dimmed(fmt.Sprintf(
 			"note: saved with %s/%s, now running %s/%s — messages are provider-agnostic, tools may differ",
 			doc.Provider, doc.Model, ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())))
 	}
 	// SetMessages only changes what goes to the model. The scrollback is
 	// accumulated output, so print a tail to make the load visibly real.
-	printConversationPreview(doc.Messages, 4, 160)
+	printConversationPreview(out, doc.Messages, 4, 160)
 }
 
 // printConversationPreview shows the last maxMessages messages so the user
 // can recognise what context just came back. Lines are clipped: a tool result
 // can be an entire file, and the point here is recognition, not replay.
-func printConversationPreview(msgs []api.Message, maxMessages, maxCols int) {
+func printConversationPreview(out io.Writer, msgs []api.Message, maxMessages, maxCols int) {
 	if len(msgs) == 0 || maxMessages <= 0 {
 		return
 	}
@@ -790,12 +837,12 @@ func printConversationPreview(msgs []api.Message, maxMessages, maxCols int) {
 	if len(tail) > maxMessages {
 		tail = tail[len(tail)-maxMessages:]
 	}
-	fmt.Println(ui.Dimmed("… recent context:"))
+	fmt.Fprintln(out, ui.Dimmed("… recent context:"))
 	rendered := strings.TrimRight(api.RenderTranscript(tail), "\n")
 	for _, line := range strings.Split(rendered, "\n") {
 		if runes := []rune(line); maxCols > 0 && len(runes) > maxCols {
 			line = string(runes[:maxCols]) + "…"
 		}
-		fmt.Println(ui.Dimmed("  " + line))
+		fmt.Fprintln(out, ui.Dimmed("  "+line))
 	}
 }
