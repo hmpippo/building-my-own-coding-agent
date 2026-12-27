@@ -142,10 +142,13 @@ func TestSessionsPickerResumeResetsScrollback(t *testing.T) {
 	if strings.Contains(out, "old scrollback") {
 		t.Fatalf("old scrollback survived resume:\n%s", out)
 	}
-	for _, want := range []string{"provider mismatch", "resumed ses_bbb", "continued question", "continued answer"} {
+	for _, want := range []string{"provider mismatch", "continued question", "continued answer"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("resumed scrollback missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "resumed ses_bbb") {
+		t.Fatalf("resumed scrollback should not render session lifecycle marker:\n%s", out)
 	}
 }
 

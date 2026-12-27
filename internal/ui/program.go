@@ -559,9 +559,8 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.sw.Warning != "" {
 			body += Dimmed(msg.sw.Warning) + "\n"
 		}
-		summary := msg.sw.Snapshot.Summary
-		body += Dimmed(fmt.Sprintf("── resumed %s · %d messages · %s ──",
-			summary.ID, len(msg.sw.Snapshot.Messages), summary.Title)) + "\n"
+		// Session lifecycle events (resume/end/switch) are log bookkeeping, not
+		// conversation: scrollback shows only the replayed messages themselves.
 		body += renderLoadedTranscript(msg.sw.Snapshot.Messages)
 		m.resetScrollback(body)
 		return m, nil

@@ -1,9 +1,3 @@
-# Project context for AI agents
-
-This file is loaded into the system prompt at startup by the harness itself
-(see `loadAgentsContext` in `main.go`) and is also picked up by external
-agents like Claude Code that follow the AGENTS.md convention.
-
 ## Layout
 
 - `main.go` — wiring: provider, tools, MCP servers, AGENTS.md, root agent, TUI.
