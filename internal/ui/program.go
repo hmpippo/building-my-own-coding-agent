@@ -561,7 +561,7 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Session lifecycle events (resume/end/switch) are log bookkeeping, not
 		// conversation: scrollback shows only the replayed messages themselves.
-		body += renderLoadedTranscript(msg.sw.Snapshot.Messages, msg.sw.Snapshot.TurnUsages)
+		body += renderLoadedTranscript(msg.sw.Snapshot.Messages, msg.sw.Snapshot.TurnUsages, m.viewport.Width)
 		m.resetScrollback(body)
 		return m, nil
 
@@ -723,18 +723,29 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(vpCmd, inputCmd)
 }
 
-// renderSubmittedPrompt formats a (possibly multi-line) prompt for the
-// scrollback: first line gets the ❯ marker, continuation lines stay indented.
-func renderSubmittedPrompt(text string) string {
+// renderSubmittedPrompt formats a (possibly multi-line) prompt as a distinct
+// block in scrollback: every display line (including wrapped continuations)
+// gets the cyan accent bar, so a turn boundary is visible at a glance.
+func renderSubmittedPrompt(text string, width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	textWidth := width - 2 // room for the "▌ " bar
+	if textWidth < 10 {
+		textWidth = 10
+	}
+	wrap := lipgloss.NewStyle().Width(textWidth)
 	var sb strings.Builder
-	for i, line := range strings.Split(text, "\n") {
-		if i == 0 {
-			sb.WriteString(promptMarkerStyle.Render("❯ "))
-		} else {
-			sb.WriteString(promptMarkerStyle.Render("  "))
+	for _, raw := range strings.Split(text, "\n") {
+		line := raw
+		if line != "" {
+			line = wrap.Render(line)
 		}
-		sb.WriteString(promptTextStyle.Render(line))
-		sb.WriteString("\n")
+		for _, wrapped := range strings.Split(line, "\n") {
+			sb.WriteString(promptMarkerStyle.Render("▌ "))
+			sb.WriteString(promptTextStyle.Render(wrapped))
+			sb.WriteString("\n")
+		}
 	}
 	return sb.String()
 }
@@ -764,7 +775,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// command line would only add clutter to the conversation.
 		if !strings.HasPrefix(text, "/") {
 			m.output.WriteString("\n" + renderTurnHeader(m.viewport.Width) + "\n")
-			m.output.WriteString(renderSubmittedPrompt(text) + "\n")
+			m.output.WriteString(renderSubmittedPrompt(text, m.viewport.Width) + "\n")
 			m.setConversationContent()
 			m.viewport.GotoBottom()
 			m.followBottom = true
@@ -924,10 +935,11 @@ func (m *harness) resetScrollback(body string) {
 }
 
 // renderLoadedTranscript renders the replayed live history into scrollback
-// after a resume. User text gets the same ❯ marker as live prompts, assistant
-// text is shown plain, and tool calls/results collapse to the same dim
-// one-liners the live agent prints (full results stay in message history).
-func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage) string {
+// after a resume. User text gets the same accent-bar block and divider as live
+// prompts, assistant text is shown plain, and tool calls/results collapse to
+// the same dim one-liners the live agent prints (full results stay in message
+// history).
+func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage, width int) string {
 	var sb strings.Builder
 	turnUsageIdx := 0
 	started := false
@@ -948,10 +960,13 @@ func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage) strin
 	}
 	for _, msg := range msgs {
 		isTurnStart := msg.Role == api.RoleUser && !msg.HasToolResult()
-		if isTurnStart && started {
-			writeTurnUsage()
-		}
 		if isTurnStart {
+			if started {
+				writeTurnUsage()
+				sb.WriteString("\n")
+			}
+			sb.WriteString(renderTurnDivider(width))
+			sb.WriteString("\n")
 			started = true
 		}
 		switch msg.Role {
@@ -960,7 +975,7 @@ func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage) strin
 				switch b.Type {
 				case api.BlockText:
 					if strings.TrimSpace(b.Text) != "" {
-						sb.WriteString(renderSubmittedPrompt(b.Text))
+						sb.WriteString(renderSubmittedPrompt(b.Text, width))
 						sb.WriteString("\n")
 					}
 				case api.BlockToolResult:
@@ -1461,8 +1476,8 @@ func formatDebugEvent(e debug.Event) string {
 // ── view ──────────────────────────────────────────────────────────────────
 
 // promptMarkerStyle and promptTextStyle echo the user's submitted prompt in
-// scrollback. Bold cyan ❯ + plain text makes the line jump out against
-// dimmed [tool] logs and the spinner's status line.
+// scrollback as a cyan-barred block that stands out against dimmed [tool]
+// logs and the spinner's status line.
 var promptMarkerStyle = lipgloss.NewStyle().
 	Foreground(lipgloss.Color("36")).Bold(true)
 
@@ -1525,6 +1540,15 @@ func (m *harness) setConversationContent() {
 		return
 	}
 	m.viewport.SetContent(lipgloss.NewStyle().Width(w).Render(content))
+}
+
+// renderTurnDivider returns a plain full-width divider used when replaying a
+// saved transcript, where no submission timestamp is available.
+func renderTurnDivider(width int) string {
+	if width < 24 {
+		width = 80
+	}
+	return turnDividerStyle.Render(strings.Repeat("─", width))
 }
 
 // renderTurnHeader returns a "── 15:23:45 ─────────…" divider sized to

@@ -19,7 +19,7 @@ func TestRenderLoadedTranscriptRendersToolCallsAndResults(t *testing.T) {
 		}},
 		{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "done"}}},
 	}
-	out := renderLoadedTranscript(msgs, nil)
+	out := renderLoadedTranscript(msgs, nil, 80)
 	for _, want := range []string{
 		"run it",
 		api.FormatToolCall("bash", `{"cmd":"ls"}`),
@@ -54,7 +54,7 @@ func TestRenderLoadedTranscriptShowsTurnUsage(t *testing.T) {
 		{Usage: api.Usage{InputTokens: 100, OutputTokens: 10, CacheReadTokens: 20}, CostUSD: 0.01, CostKnown: true},
 		{Usage: api.Usage{InputTokens: 200, OutputTokens: 20}, CostUSD: 0.02, CostKnown: true},
 	}
-	out := renderLoadedTranscript(msgs, turns)
+	out := renderLoadedTranscript(msgs, turns, 80)
 	footers := []string{
 		"  100 in · 10 out · cache 20 in/0 out · ~$0.0100",
 		"  200 in · 20 out · ~$0.0200",
@@ -69,5 +69,15 @@ func TestRenderLoadedTranscriptShowsTurnUsage(t *testing.T) {
 	}
 	if strings.Index(out, "~$0.0100") > strings.Index(out, "answer two") {
 		t.Fatalf("first turn usage should appear before the second turn:\n%s", out)
+	}
+}
+
+func TestRenderSubmittedPromptAccentsEveryLine(t *testing.T) {
+	out := renderSubmittedPrompt("first\nsecond", 80)
+	if got := strings.Count(out, "▌ "); got != 2 {
+		t.Fatalf("accent bars = %d, want 2:\n%s", got, out)
+	}
+	if strings.Contains(out, "❯") {
+		t.Fatalf("old marker should be gone:\n%s", out)
 	}
 }
