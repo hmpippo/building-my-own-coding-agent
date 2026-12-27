@@ -38,6 +38,7 @@ const (
 	eventMeta    = "meta"
 	eventEnd     = "end"
 	eventResume  = "resume"
+	eventUsage   = "usage"
 )
 
 // maxLineBytes bounds a single JSONL event. Tool results can be large, so
@@ -70,6 +71,16 @@ type event struct {
 	Title    string `json:"title,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
+
+	// Usage events carry one turn's delta in Usage/CostUSD/CostKnown and the
+	// running session totals in the Total* fields. End events repeat the final
+	// totals so the file states them explicitly even without replaying.
+	Usage          *api.Usage `json:"usage,omitempty"`
+	CostUSD        float64    `json:"cost_usd,omitempty"`
+	CostKnown      bool       `json:"cost_known,omitempty"`
+	TotalUsage     *api.Usage `json:"total_usage,omitempty"`
+	TotalCostUSD   float64    `json:"total_cost_usd,omitempty"`
+	TotalCostKnown bool       `json:"total_cost_known,omitempty"`
 }
 
 // Summary is what the session picker shows. Derived by replaying a file.
@@ -84,12 +95,23 @@ type Summary struct {
 	MessageCount int
 	Ended        bool
 	EndReason    string
+	Usage        api.Usage
+	CostUSD      float64
+	CostKnown    bool
+}
+
+// TurnUsage is one recorded turn's token and dollar delta.
+type TurnUsage struct {
+	Usage     api.Usage
+	CostUSD   float64
+	CostKnown bool
 }
 
 // Snapshot is a fully replayed session: metadata plus the live message slice.
 type Snapshot struct {
-	Summary  Summary
-	Messages []api.Message
+	Summary    Summary
+	Messages   []api.Message
+	TurnUsages []TurnUsage
 }
 
 // Store owns a directory of session files. Concurrent writes to different
@@ -217,6 +239,9 @@ func (s *Store) Load(id string) (Snapshot, error) {
 	var (
 		summary   Summary
 		messages  []api.Message
+		turns     []TurnUsage
+		hasUsage  bool
+		costKnown = true
 		sawHeader bool
 		lineNo    int
 		nextLine  []byte
@@ -295,6 +320,22 @@ func (s *Store) Load(id string) (Snapshot, error) {
 			if ev.Cwd != "" {
 				summary.Cwd = ev.Cwd
 			}
+		case eventUsage:
+			if ev.Usage == nil {
+				continue
+			}
+			turns = append(turns, TurnUsage{
+				Usage:     *ev.Usage,
+				CostUSD:   ev.CostUSD,
+				CostKnown: ev.CostKnown,
+			})
+			summary.Usage = summary.Usage.Add(*ev.Usage)
+			hasUsage = true
+			if ev.CostKnown {
+				summary.CostUSD += ev.CostUSD
+			} else {
+				costKnown = false
+			}
 		case eventEnd:
 			summary.Ended = true
 			summary.EndReason = ev.Reason
@@ -312,10 +353,11 @@ func (s *Store) Load(id string) (Snapshot, error) {
 
 	messages = repairMessages(messages)
 	summary.MessageCount = len(messages)
+	summary.CostKnown = hasUsage && costKnown
 	if summary.Title == "" {
 		summary.Title = "untitled session"
 	}
-	return Snapshot{Summary: summary, Messages: messages}, nil
+	return Snapshot{Summary: summary, Messages: messages, TurnUsages: turns}, nil
 }
 
 // Reopen loads a session and opens its file for appending, recording a
@@ -337,7 +379,16 @@ func (s *Store) Reopen(id string) (*Writer, Snapshot, error) {
 		f.Close()
 		return nil, Snapshot{}, err
 	}
-	w := &Writer{f: f, id: id, seq: lastSeq, messages: len(snap.Messages)}
+	w := &Writer{
+		f:         f,
+		id:        id,
+		seq:       lastSeq,
+		messages:  len(snap.Messages),
+		usage:     snap.Summary.Usage,
+		costUSD:   snap.Summary.CostUSD,
+		costKnown: snap.Summary.CostKnown,
+		hasUsage:  !snap.Summary.Usage.IsZero(),
+	}
 	w.mu.Lock()
 	err = w.writeLocked(event{Type: eventResume, At: time.Now(), Reason: "resume"})
 	if err == nil {
@@ -410,13 +461,17 @@ func (s *Store) List() ([]Summary, error) {
 
 // Writer is the append handle for one active session.
 type Writer struct {
-	mu       sync.Mutex
-	f        *os.File
-	id       string
-	seq      int
-	messages int
-	ended    bool
-	closed   bool
+	mu        sync.Mutex
+	f         *os.File
+	id        string
+	seq       int
+	messages  int
+	ended     bool
+	closed    bool
+	usage     api.Usage
+	costUSD   float64
+	costKnown bool
+	hasUsage  bool
 }
 
 // ID returns the session id this writer appends to.
@@ -444,6 +499,42 @@ func (w *Writer) Append(msg api.Message, reason string) error {
 	}
 	w.messages++
 	return nil
+}
+
+// RecordUsage appends one completed turn's token/cost delta together with the
+// running session totals. Zero-usage turns are ignored so the log stays quiet
+// for calls that never reached a provider.
+func (w *Writer) RecordUsage(turn api.Usage, costUSD float64, costKnown bool) error {
+	if turn.IsZero() {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("session: writer is closed")
+	}
+	if !w.hasUsage {
+		w.hasUsage = true
+		w.costKnown = costKnown
+		w.costUSD = 0
+	} else {
+		w.costKnown = w.costKnown && costKnown
+	}
+	if costKnown {
+		w.costUSD += costUSD
+	}
+	w.usage = w.usage.Add(turn)
+	total := w.usage
+	ev := event{
+		Type:           eventUsage,
+		Usage:          &turn,
+		CostUSD:        costUSD,
+		CostKnown:      costKnown,
+		TotalUsage:     &total,
+		TotalCostUSD:   w.costUSD,
+		TotalCostKnown: w.costKnown,
+	}
+	return w.writeLocked(ev)
 }
 
 // Replace records the whole live history after something rewrote it
@@ -493,6 +584,12 @@ func (w *Writer) Close(reason string) error {
 	var endErr error
 	if !w.ended {
 		ev := event{Type: eventEnd, Reason: reason, MessageCount: w.messages}
+		if w.hasUsage {
+			total := w.usage
+			ev.TotalUsage = &total
+			ev.TotalCostUSD = w.costUSD
+			ev.TotalCostKnown = w.costKnown
+		}
 		if err := w.writeLocked(ev); err != nil {
 			endErr = err
 		} else {

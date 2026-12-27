@@ -481,25 +481,40 @@ func main() {
 			flushOutput()
 			return nil
 		}
+		beforeUsage, beforeCost := providerUsageTotals(rootAgent.Provider)
 		_, err := rootAgent.Send(ctx, input)
+		afterUsage, afterCost := providerUsageTotals(rootAgent.Provider)
+		turn := afterUsage.Sub(beforeUsage)
+		if !turn.IsZero() {
+			costKnown := beforeCost >= 0 && afterCost >= 0
+			turnCost := 0.0
+			if costKnown {
+				turnCost = afterCost - beforeCost
+			}
+			if activeSessions != nil {
+				if rerr := activeSessions.RecordUsage(turn, turnCost, costKnown); rerr != nil {
+					fmt.Printf("[session] %v\n", rerr)
+				}
+			}
+			displayCost := turnCost
+			if !costKnown {
+				displayCost = -1
+			}
+			fmt.Printf("%s\n", ui.Dimmed("  "+ui.FormatUsageLine(turn, displayCost)))
+		}
 		flushOutput()
 		return err
 	}
 
 	// Build the Bubble Tea program first — we need its Send() to wire up
 	// the approval flow before the agent ever runs. The UsageFunc reports
-	// the provider's session totals so the TUI can render them on the
-	// status line.
-	// Read from rootAgent.Provider (not the local llm) so /provider swaps
-	// propagate to the status line without rebuilding the program.
+	// the session's cumulative totals so the TUI can render them on the
+	// status line, including totals restored from a resumed session.
 	usageFunc := func() (api.Usage, float64) {
-		if r, ok := rootAgent.Provider.(interface {
-			TotalUsage() api.Usage
-			EstimatedCostUSD() float64
-		}); ok {
-			return r.TotalUsage(), r.EstimatedCostUSD()
+		if activeSessions != nil {
+			return activeSessions.Usage()
 		}
-		return api.Usage{}, -1
+		return providerUsageTotals(rootAgent.Provider)
 	}
 	policyFunc := func() string {
 		if activePermissions == nil {
@@ -755,8 +770,8 @@ func resumeSession(id string) (ui.SessionSwitch, error) {
 
 // switchProvider replaces the root agent's provider mid-session and
 // re-registers subagents so they use the new one. Conversation history is
-// kept — it's translated by the new provider on the next Send. Token totals
-// reset because each provider keeps its own accumulator.
+// kept — it's translated by the new provider on the next Send. Session usage
+// persists across the swap because the session manager owns the totals.
 func switchProvider(name, model string) error {
 	p, err := newProviderByName(name, model, activeSysPrompt)
 	if err != nil {
@@ -783,6 +798,29 @@ func ProviderKind(p provider.Provider) string {
 	default:
 		return "unknown"
 	}
+}
+
+// providerUsageTotals reads a provider's cumulative token/cost counters. A
+// negative cost means the provider has no pricing for its current model.
+func providerUsageTotals(p provider.Provider) (api.Usage, float64) {
+	if r, ok := p.(tokenReporter); ok {
+		return r.TotalUsage(), r.EstimatedCostUSD()
+	}
+	return api.Usage{}, -1
+}
+
+// currentUsage returns the active session's cumulative usage, falling back to
+// the provider's own accumulator when session persistence is unavailable.
+func currentUsage() (api.Usage, float64, bool) {
+	if activeSessions != nil {
+		u, cost := activeSessions.Usage()
+		return u, cost, true
+	}
+	if _, ok := rootAgent.Provider.(tokenReporter); !ok {
+		return api.Usage{}, -1, false
+	}
+	u, cost := providerUsageTotals(rootAgent.Provider)
+	return u, cost, true
 }
 
 // summarizeSession asks the active provider for a one-paragraph recap of

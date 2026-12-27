@@ -94,24 +94,22 @@ type tokenReporter interface {
 }
 
 func cmdTokens(_ string, out io.Writer) {
-	stats, ok := rootAgent.Provider.(tokenReporter)
+	u, cost, ok := currentUsage()
 	if !ok {
 		fmt.Fprintln(out, ui.Dimmed("this provider doesn't report token usage"))
 		return
 	}
-	u := stats.TotalUsage()
-	cost := stats.EstimatedCostUSD()
 	fmt.Fprintln(out, ui.Dimmed("session usage:"))
-	fmt.Fprintf(out, "  input          %s\n", ui.Cyan(formatThousands(u.InputTokens)))
-	fmt.Fprintf(out, "  output         %s\n", ui.Cyan(formatThousands(u.OutputTokens)))
+	fmt.Fprintf(out, "  input             %s\n", ui.Cyan(formatThousands(u.InputTokens)))
+	fmt.Fprintf(out, "  output            %s\n", ui.Cyan(formatThousands(u.OutputTokens)))
 	if u.CacheCreationTokens > 0 || u.CacheReadTokens > 0 {
-		fmt.Fprintf(out, "  cache write    %s\n", ui.Cyan(formatThousands(u.CacheCreationTokens)))
-		fmt.Fprintf(out, "  cache read     %s\n", ui.Cyan(formatThousands(u.CacheReadTokens)))
+		fmt.Fprintf(out, "  cache read (in)   %s\n", ui.Cyan(formatThousands(u.CacheReadTokens)))
+		fmt.Fprintf(out, "  cache write (out) %s\n", ui.Cyan(formatThousands(u.CacheCreationTokens)))
 	}
 	if cost >= 0 {
-		fmt.Fprintf(out, "  est. cost      %s\n", ui.Cyan(fmt.Sprintf("$%.4f", cost)))
+		fmt.Fprintf(out, "  est. cost         %s\n", ui.Cyan(fmt.Sprintf("$%.4f", cost)))
 	} else {
-		fmt.Fprintf(out, "  est. cost      %s\n", ui.Dimmed("(unknown model — no rate)"))
+		fmt.Fprintf(out, "  est. cost         %s\n", ui.Dimmed("(unknown model — no rate)"))
 	}
 }
 

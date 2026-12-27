@@ -561,7 +561,7 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Session lifecycle events (resume/end/switch) are log bookkeeping, not
 		// conversation: scrollback shows only the replayed messages themselves.
-		body += renderLoadedTranscript(msg.sw.Snapshot.Messages)
+		body += renderLoadedTranscript(msg.sw.Snapshot.Messages, msg.sw.Snapshot.TurnUsages)
 		m.resetScrollback(body)
 		return m, nil
 
@@ -927,9 +927,33 @@ func (m *harness) resetScrollback(body string) {
 // after a resume. User text gets the same ❯ marker as live prompts, assistant
 // text is shown plain, and tool calls/results collapse to the same dim
 // one-liners the live agent prints (full results stay in message history).
-func renderLoadedTranscript(msgs []api.Message) string {
+func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage) string {
 	var sb strings.Builder
+	turnUsageIdx := 0
+	started := false
+	writeTurnUsage := func() {
+		if turnUsageIdx >= len(turns) {
+			return
+		}
+		t := turns[turnUsageIdx]
+		turnUsageIdx++
+		cost := t.CostUSD
+		if !t.CostKnown {
+			cost = -1
+		}
+		if line := FormatUsageLine(t.Usage, cost); line != "" {
+			sb.WriteString(Dimmed("  " + line))
+			sb.WriteString("\n")
+		}
+	}
 	for _, msg := range msgs {
+		isTurnStart := msg.Role == api.RoleUser && !msg.HasToolResult()
+		if isTurnStart && started {
+			writeTurnUsage()
+		}
+		if isTurnStart {
+			started = true
+		}
 		switch msg.Role {
 		case api.RoleUser:
 			for _, b := range msg.Content {
@@ -958,6 +982,14 @@ func renderLoadedTranscript(msgs []api.Message) string {
 				}
 			}
 		}
+	}
+	if started {
+		writeTurnUsage()
+	}
+	// Usage entries whose messages were compacted away still belong to the
+	// session; render their footers at the end rather than dropping them.
+	for turnUsageIdx < len(turns) {
+		writeTurnUsage()
 	}
 	return sb.String()
 }
@@ -1947,14 +1979,22 @@ func (m harness) usageStatus() string {
 	if u.InputTokens == 0 && u.OutputTokens == 0 {
 		return ""
 	}
+	return FormatUsageLine(u, cost)
+}
+
+// FormatUsageLine renders one compact usage summary for the status line and
+// replayed session headers. Cache reads are labelled "in" (tokens served from
+// the prompt cache) and cache writes "out"; a negative cost omits the dollar
+// estimate (unknown pricing).
+func FormatUsageLine(u api.Usage, cost float64) string {
 	parts := []string{
 		fmt.Sprintf("%s in", formatThousands(u.InputTokens)),
 		fmt.Sprintf("%s out", formatThousands(u.OutputTokens)),
 	}
 	if u.CacheCreationTokens > 0 || u.CacheReadTokens > 0 {
-		parts = append(parts, fmt.Sprintf("cache %s/%s",
-			formatThousands(u.CacheCreationTokens),
-			formatThousands(u.CacheReadTokens)))
+		parts = append(parts, fmt.Sprintf("cache %s in/%s out",
+			formatThousands(u.CacheReadTokens),
+			formatThousands(u.CacheCreationTokens)))
 	}
 	if cost >= 0 {
 		parts = append(parts, fmt.Sprintf("~$%.4f", cost))

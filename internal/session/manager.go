@@ -15,10 +15,14 @@ import (
 type Manager struct {
 	store *Store
 
-	mu       sync.Mutex
-	meta     Meta // cwd + current provider/model; title is per session
-	active   *Writer
-	activeID string
+	mu        sync.Mutex
+	meta      Meta // cwd + current provider/model; title is per session
+	active    *Writer
+	activeID  string
+	usage     api.Usage
+	costUSD   float64
+	costKnown bool
+	hasUsage  bool
 }
 
 // NewManager builds a manager whose new sessions start with meta.
@@ -40,6 +44,52 @@ func (m *Manager) ActiveID() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.activeID
+}
+
+// Usage returns the session's cumulative token usage and estimated cost since
+// the session started (or since it was loaded from disk). A negative cost
+// means at least one turn had unknown pricing.
+func (m *Manager) Usage() (api.Usage, float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cost := m.costUSD
+	if m.hasUsage && !m.costKnown {
+		cost = -1
+	}
+	return m.usage, cost
+}
+
+// RecordUsage appends one completed turn's usage to the active session and
+// folds it into the manager's running totals.
+func (m *Manager) RecordUsage(turn api.Usage, costUSD float64, costKnown bool) error {
+	if turn.IsZero() {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == nil {
+		w, err := m.store.Start(m.meta)
+		if err != nil {
+			return err
+		}
+		m.active = w
+		m.activeID = w.ID()
+	}
+	if err := m.active.RecordUsage(turn, costUSD, costKnown); err != nil {
+		return err
+	}
+	if !m.hasUsage {
+		m.hasUsage = true
+		m.costKnown = costKnown
+		m.costUSD = 0
+	} else {
+		m.costKnown = m.costKnown && costKnown
+	}
+	if costKnown {
+		m.costUSD += costUSD
+	}
+	m.usage = m.usage.Add(turn)
+	return nil
 }
 
 // UpdateProviderModel records the provider/model on the active session (and
@@ -126,7 +176,12 @@ func (m *Manager) ensureActiveForMessages(msgs []api.Message) (*Writer, error) {
 func (m *Manager) NewSession() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.closeLocked("new")
+	err := m.closeLocked("new")
+	m.usage = api.Usage{}
+	m.costUSD = 0
+	m.costKnown = false
+	m.hasUsage = false
+	return err
 }
 
 // Resume ends the current session (if any), loads id, reopens its file for
@@ -149,6 +204,10 @@ func (m *Manager) Resume(id string) (Snapshot, error) {
 	}
 	m.active = w
 	m.activeID = w.ID()
+	m.usage = snap.Summary.Usage
+	m.costUSD = snap.Summary.CostUSD
+	m.costKnown = snap.Summary.CostKnown
+	m.hasUsage = !snap.Summary.Usage.IsZero()
 	return snap, nil
 }
 

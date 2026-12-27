@@ -343,3 +343,133 @@ func TestLongTitleClipped(t *testing.T) {
 		t.Fatalf("title runes = %d (%q), want 58 with ellipsis", len([]rune(got)), got)
 	}
 }
+
+func TestUsageRoundTripAndTotals(t *testing.T) {
+	s := newTestStore(t)
+	m := NewManager(s, Meta{Title: "usage", Provider: "anthropic", Model: "m1"})
+	if err := m.MessageAppended(userMsg("one"), "user"); err != nil {
+		t.Fatal(err)
+	}
+	id := m.ActiveID()
+	t1 := api.Usage{InputTokens: 100, OutputTokens: 10, CacheCreationTokens: 5, CacheReadTokens: 20}
+	t2 := api.Usage{InputTokens: 200, OutputTokens: 20, CacheReadTokens: 40}
+	if err := m.RecordUsage(t1, 0.01, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RecordUsage(t2, 0.02, true); err != nil {
+		t.Fatal(err)
+	}
+	u, cost := m.Usage()
+	if u != t1.Add(t2) || cost < 0.0299 || cost > 0.0301 {
+		t.Fatalf("manager usage = %+v cost=%v", u, cost)
+	}
+	if err := m.Close("quit"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Summary.Usage != t1.Add(t2) {
+		t.Fatalf("summary usage = %+v, want %+v", snap.Summary.Usage, t1.Add(t2))
+	}
+	if !snap.Summary.CostKnown || snap.Summary.CostUSD < 0.0299 || snap.Summary.CostUSD > 0.0301 {
+		t.Fatalf("summary cost = %v known=%v", snap.Summary.CostUSD, snap.Summary.CostKnown)
+	}
+	if len(snap.TurnUsages) != 2 || snap.TurnUsages[0].Usage != t1 || snap.TurnUsages[1].Usage != t2 {
+		t.Fatalf("turn usages = %+v", snap.TurnUsages)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.Dir(), id+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"type":"usage"`) || !strings.Contains(string(raw), `"total_usage"`) {
+		t.Fatalf("session file missing usage events or running totals:\n%s", raw)
+	}
+}
+
+func TestManagerResumeRestoresUsageAndNewResets(t *testing.T) {
+	s := newTestStore(t)
+	m := NewManager(s, Meta{Provider: "p", Model: "m"})
+	if err := m.MessageAppended(userMsg("first"), "user"); err != nil {
+		t.Fatal(err)
+	}
+	first := m.ActiveID()
+	used := api.Usage{InputTokens: 50, OutputTokens: 5, CacheReadTokens: 10}
+	if err := m.RecordUsage(used, 0.004, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.NewSession(); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := m.Usage(); !u.IsZero() {
+		t.Fatalf("NewSession did not reset usage: %+v", u)
+	}
+	snap, err := m.Resume(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Summary.Usage != used {
+		t.Fatalf("resumed summary usage = %+v, want %+v", snap.Summary.Usage, used)
+	}
+	if u, cost := m.Usage(); u != used || cost != 0.004 {
+		t.Fatalf("resumed manager usage = %+v cost=%v, want %+v/0.004", u, cost, used)
+	}
+	more := api.Usage{InputTokens: 1, OutputTokens: 1}
+	if err := m.RecordUsage(more, 0.001, true); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := m.Usage(); u != used.Add(more) {
+		t.Fatalf("post-resume usage = %+v, want %+v", u, used.Add(more))
+	}
+}
+
+func TestUsageUnknownCostMarksSessionUnknown(t *testing.T) {
+	s := newTestStore(t)
+	w, err := s.Start(Meta{Title: "unknown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RecordUsage(api.Usage{InputTokens: 10, OutputTokens: 2}, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RecordUsage(api.Usage{InputTokens: 5, OutputTokens: 1}, 0.01, true); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ID()
+	if err := w.Close("quit"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Summary.Usage != (api.Usage{InputTokens: 15, OutputTokens: 3}) {
+		t.Fatalf("usage = %+v", snap.Summary.Usage)
+	}
+	if snap.Summary.CostKnown {
+		t.Fatal("session with an unknown-cost turn must report CostKnown=false")
+	}
+}
+
+func TestLegacySessionLoadsZeroUsage(t *testing.T) {
+	s := newTestStore(t)
+	w, err := s.Start(Meta{Title: "legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Append(userMsg("hi"), "user"); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ID()
+	if err := w.Close("quit"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.Summary.Usage.IsZero() || snap.Summary.CostKnown || len(snap.TurnUsages) != 0 {
+		t.Fatalf("legacy session should have zero usage: %+v turns=%d", snap.Summary, len(snap.TurnUsages))
+	}
+}

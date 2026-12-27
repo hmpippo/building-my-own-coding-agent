@@ -82,10 +82,27 @@ type Response struct {
 // Usage reports the token accounting for one API call. Providers fill it in;
 // the harness accumulates totals for the session.
 type Usage struct {
-	InputTokens         int
-	OutputTokens        int
-	CacheCreationTokens int // tokens written to the prompt cache this call
-	CacheReadTokens     int // tokens served from the prompt cache this call
+	InputTokens         int `json:"input_tokens"`
+	OutputTokens        int `json:"output_tokens"`
+	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"` // tokens written to the prompt cache this call
+	CacheReadTokens     int `json:"cache_read_tokens,omitempty"`     // tokens served from the prompt cache this call
+}
+
+// IsZero reports whether no tokens were counted in any field.
+func (u Usage) IsZero() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0 &&
+		u.CacheCreationTokens == 0 && u.CacheReadTokens == 0
+}
+
+// Sub returns the per-field difference u - other. Used to turn two cumulative
+// provider totals into one turn's usage.
+func (u Usage) Sub(other Usage) Usage {
+	return Usage{
+		InputTokens:         u.InputTokens - other.InputTokens,
+		OutputTokens:        u.OutputTokens - other.OutputTokens,
+		CacheCreationTokens: u.CacheCreationTokens - other.CacheCreationTokens,
+		CacheReadTokens:     u.CacheReadTokens - other.CacheReadTokens,
+	}
 }
 
 // Add returns the per-field sum. Provider accumulators use this to fold a

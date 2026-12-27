@@ -101,7 +101,12 @@ func TestSessionsPickerEnterOnCurrentIsNoop(t *testing.T) {
 
 func TestSessionsPickerResumeResetsScrollback(t *testing.T) {
 	var gotID string
-	summary := session.Summary{ID: "ses_bbb", Title: "Second session", MessageCount: 2}
+	summary := session.Summary{
+		ID: "ses_bbb", Title: "Second session", MessageCount: 2,
+		Usage:     api.Usage{InputTokens: 250, OutputTokens: 12, CacheReadTokens: 100},
+		CostUSD:   0.005,
+		CostKnown: true,
+	}
 	m := newTestHarness()
 	m.width, m.height = 100, 30
 	m.layout()
@@ -118,6 +123,11 @@ func TestSessionsPickerResumeResetsScrollback(t *testing.T) {
 						{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "continued question"}}},
 						{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "continued answer"}}},
 					},
+					TurnUsages: []session.TurnUsage{{
+						Usage:     api.Usage{InputTokens: 250, OutputTokens: 12, CacheReadTokens: 100},
+						CostUSD:   0.005,
+						CostKnown: true,
+					}},
 				},
 				Warning: "note: provider mismatch",
 			}, nil
@@ -142,10 +152,18 @@ func TestSessionsPickerResumeResetsScrollback(t *testing.T) {
 	if strings.Contains(out, "old scrollback") {
 		t.Fatalf("old scrollback survived resume:\n%s", out)
 	}
-	for _, want := range []string{"provider mismatch", "continued question", "continued answer"} {
+	for _, want := range []string{
+		"provider mismatch",
+		"continued question",
+		"continued answer",
+		"  250 in · 12 out · cache 100 in/0 out · ~$0.0050",
+	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("resumed scrollback missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "session usage:") {
+		t.Fatalf("resumed scrollback should not repeat session total (status line shows it):\n%s", out)
 	}
 	if strings.Contains(out, "resumed ses_bbb") {
 		t.Fatalf("resumed scrollback should not render session lifecycle marker:\n%s", out)

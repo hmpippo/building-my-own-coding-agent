@@ -101,3 +101,14 @@ func TestRenderTranscriptIncludesAllBlockKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageSubAndIsZero(t *testing.T) {
+	a := Usage{InputTokens: 100, OutputTokens: 20, CacheCreationTokens: 3, CacheReadTokens: 7}
+	b := Usage{InputTokens: 40, OutputTokens: 5, CacheCreationTokens: 1, CacheReadTokens: 2}
+	if got, want := a.Sub(b), (Usage{InputTokens: 60, OutputTokens: 15, CacheCreationTokens: 2, CacheReadTokens: 5}); got != want {
+		t.Fatalf("Sub = %+v, want %+v", got, want)
+	}
+	if !(Usage{}).IsZero() || a.IsZero() {
+		t.Fatal("IsZero incorrect")
+	}
+}
