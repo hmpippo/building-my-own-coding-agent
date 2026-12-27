@@ -925,19 +925,22 @@ func (m *harness) resetScrollback(body string) {
 
 // renderLoadedTranscript renders the replayed live history into scrollback
 // after a resume. User text gets the same ❯ marker as live prompts, assistant
-// text is shown plain, and tool calls collapse to a dim one-line marker —
-// tool results can be entire files, so they stay out of the scrollback.
+// text is shown plain, and tool calls/results collapse to the same dim
+// one-liners the live agent prints (full results stay in message history).
 func renderLoadedTranscript(msgs []api.Message) string {
 	var sb strings.Builder
 	for _, msg := range msgs {
 		switch msg.Role {
 		case api.RoleUser:
-			if msg.HasToolResult() {
-				continue
-			}
 			for _, b := range msg.Content {
-				if b.Type == api.BlockText && strings.TrimSpace(b.Text) != "" {
-					sb.WriteString(renderSubmittedPrompt(b.Text))
+				switch b.Type {
+				case api.BlockText:
+					if strings.TrimSpace(b.Text) != "" {
+						sb.WriteString(renderSubmittedPrompt(b.Text))
+						sb.WriteString("\n")
+					}
+				case api.BlockToolResult:
+					sb.WriteString(Dimmed(api.FormatToolResult(b.ToolResult, b.IsError)))
 					sb.WriteString("\n")
 				}
 			}
@@ -950,7 +953,8 @@ func renderLoadedTranscript(msgs []api.Message) string {
 						sb.WriteString("\n")
 					}
 				case api.BlockToolUse:
-					sb.WriteString(Dimmed("  [tool] "+b.ToolName) + "\n")
+					sb.WriteString(Dimmed(api.FormatToolCall(b.ToolName, b.ToolInput)))
+					sb.WriteString("\n")
 				}
 			}
 		}

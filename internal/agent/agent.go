@@ -246,9 +246,13 @@ func (a *Agent) writeText(s string) {
 }
 
 // executeTool prints the tool-call line, optionally asks for confirmation,
-// and dispatches to the registry.
-func (a *Agent) executeTool(ctx context.Context, name, rawInput string) (string, bool) {
-	fmt.Printf("%s[tool] %s %s\n", a.LogPrefix, name, rawInput)
+// and dispatches to the registry. Both the call and result lines go through
+// the same formatter the replay path uses so live and resumed scrollback match.
+func (a *Agent) executeTool(ctx context.Context, name, rawInput string) (result string, isErr bool) {
+	fmt.Printf("%s%s\n", a.LogPrefix, api.FormatToolCall(name, rawInput))
+	defer func() {
+		fmt.Printf("%s%s\n", a.LogPrefix, api.FormatToolResult(result, isErr))
+	}()
 	src := "tool"
 	if a.Name != "" {
 		src = "tool/" + a.Name
@@ -281,7 +285,7 @@ func (a *Agent) executeTool(ctx context.Context, name, rawInput string) (string,
 	}
 
 	start := time.Now()
-	result, isErr := a.Tools.Execute(ctx, name, rawInput)
+	result, isErr = a.Tools.Execute(ctx, name, rawInput)
 	elapsed := time.Since(start).Round(time.Millisecond)
 	level := debug.LevelInfo
 	verdict := fmt.Sprintf("← %s (%v, %d bytes)", name, elapsed, len(result))
