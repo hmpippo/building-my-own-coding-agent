@@ -349,11 +349,7 @@ func main() {
 	// human-authored; the memory preamble is summaries the agent itself
 	// wrote in previous sessions. They compose: human guidance + agent
 	// experience.
-	// activeSysPrompt = systemPrompt + loadAgentsContext()
-
-	// !!! Temporarily disable agent context for local testing of the harness without AGENTS.md or memory.
-	// The harness is designed to work without either, but the system prompt is more useful with them.
-	activeSysPrompt = systemPrompt
+	activeSysPrompt = systemPrompt + loadAgentsContext()
 
 	mem, memErr := memory.NewSessionFiles(".harness")
 	if memErr != nil {

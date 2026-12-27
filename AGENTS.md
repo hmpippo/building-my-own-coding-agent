@@ -4,12 +4,6 @@ This file is loaded into the system prompt at startup by the harness itself
 (see `loadAgentsContext` in `main.go`) and is also picked up by external
 agents like Claude Code that follow the AGENTS.md convention.
 
-## What this repo is
-
-A small, opinionated coding-agent harness in Go (~1,000 lines), written as a
-learning project. The README and `follow_along/` chapters explain why each
-piece exists.
-
 ## Layout
 
 - `main.go` — wiring: provider, tools, MCP servers, AGENTS.md, root agent, TUI.
@@ -46,15 +40,9 @@ go build ./...   # sanity check
 go vet ./...     # before committing
 ```
 
-## Optional config files (gitignored)
+## Optional config files
 
 - `mcp.json` — MCP server definitions (see `mcp.example.json`).
 - `AGENTS.md` — this file. Lives at the repo root and is committed because
   it's documentation; in a real project you'd decide per-repo whether to
   track it.
-
-## What this project is NOT
-
-- A production agent. No streaming, no auth, no sandboxing, no persistence.
-- A best-practices Go reference. The `internal/`-heavy layout was chosen for
-  pedagogy, not idiom (see `follow_along/en/10-project-structure.md`).
