@@ -10,7 +10,12 @@
       "name": "filesystem",
       "transport": "stdio",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "--read-only",
+        "."
+      ]
     },
     {
       "name": "github",
@@ -19,6 +24,18 @@
       "headers": {
         "Authorization": "Bearer ${GITHUB_TOKEN}"
       }
+    },
+    {
+      "name": "gopls",
+      "transport": "stdio",
+      "command": "gopls",
+      "args": ["mcp"]
+    },
+    {
+      "name": "time",
+      "transport": "stdio",
+      "command": "time-mcp",
+      "args": []
     }
   ]
 }

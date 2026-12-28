@@ -951,7 +951,7 @@ func setupMCP(ctx context.Context, progress mcp.ProgressFunc) []*mcp.Client {
 func registerSubagents(llm provider.Provider) {
 	subagent.Default.Register(subagent.Research{
 		Provider: llm,
-		Tools:    tool.Default.Subset("read_file"),
+		Tools:    tool.Default.Subset("read_file", "bash"),
 		Policy:   activePermissions,
 	})
 	subagent.Default.Register(subagent.CodeReview{
