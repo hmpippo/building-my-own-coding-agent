@@ -48,11 +48,11 @@ func TestSafeSplitPointAtCleanBoundary(t *testing.T) {
 // walks back to the previous clean user-text boundary.
 func TestSafeSplitPointWalksBackOverToolPair(t *testing.T) {
 	msgs := []api.Message{
-		textMsg(api.RoleUser, "q1"),       // 0
-		textMsg(api.RoleAssistant, "a1"),  // 1
-		textMsg(api.RoleUser, "q2"),       // 2  <- last clean boundary
-		toolUseMsg("t1", "echo"),          // 3
-		toolResultMsg("t1", "ok"),         // 4  <- splitting here orphans tool_use
+		textMsg(api.RoleUser, "q1"),        // 0
+		textMsg(api.RoleAssistant, "a1"),   // 1
+		textMsg(api.RoleUser, "q2"),        // 2  <- last clean boundary
+		toolUseMsg("t1", "echo"),           // 3
+		toolResultMsg("t1", "ok"),          // 4  <- splitting here orphans tool_use
 		textMsg(api.RoleAssistant, "done"), // 5
 	}
 	if got := SafeSplitPoint(msgs, 4); got != 2 {

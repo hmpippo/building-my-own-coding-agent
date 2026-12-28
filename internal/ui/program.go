@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -324,8 +325,20 @@ func newHarness(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 // to the alt-screen pipe — once the redirect happens TermWidth() reports
 // zero, which is too late for the banner animation to detect "this
 // terminal can render the wide wordmark."
+// activeViewportWidth is the latest terminal width seen by the UI. The live
+// agent prints through a stdout pipe where TermWidth() no longer works, so
+// callers that need the current width (e.g. the compaction callback) read it
+// here instead.
+var activeViewportWidth atomic.Int64
+
+// CurrentWidth returns the UI's latest known terminal width. It is 0 before
+// the first WindowSizeMsg when stdout isn't a TTY, in which case callers
+// should fall back to their default width.
+func CurrentWidth() int { return int(activeViewportWidth.Load()) }
+
 func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks) *tea.Program {
 	width := TermWidth()
+	activeViewportWidth.Store(int64(width))
 	banner := BannerText(width)
 	m := newHarness(runner, usageFunc, shutdown, banner)
 	m.policyFunc = policyFunc
@@ -391,6 +404,7 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		activeViewportWidth.Store(int64(msg.Width))
 		m.layout()
 		// Re-wrap the conversation scrollback to the new viewport width.
 		// Without this, lines wrapped at the old width stay that way after
@@ -560,8 +574,8 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			body += Dimmed(msg.sw.Warning) + "\n"
 		}
 		// Session lifecycle events (resume/end/switch) are log bookkeeping, not
-		// conversation: scrollback shows only the replayed messages themselves.
-		body += renderLoadedTranscript(msg.sw.Snapshot.Messages, msg.sw.Snapshot.TurnUsages, m.viewport.Width)
+		// conversation: scrollback shows only the replayed transcript itself.
+		body += renderSnapshotTranscript(msg.sw.Snapshot, m.viewport.Width)
 		m.resetScrollback(body)
 		return m, nil
 
@@ -934,16 +948,44 @@ func (m *harness) resetScrollback(body string) {
 	m.followBottom = true
 }
 
-// renderLoadedTranscript renders the replayed live history into scrollback
-// after a resume. User text gets the same accent-bar block and divider as live
-// prompts, assistant text is shown plain, and tool calls/results collapse to
-// the same dim one-liners the live agent prints (full results stay in message
-// history).
+// renderSnapshotTranscript renders a resumed session's full display
+// transcript, including messages that were later compacted away and the
+// compaction dividers/summaries between them.
+func renderSnapshotTranscript(snap session.Snapshot, width int) string {
+	entries := snap.Transcript
+	if len(entries) == 0 {
+		entries = messageEntries(snap.Messages)
+	}
+	return renderTranscriptEntries(entries, snap.TurnUsages, width)
+}
+
+// renderLoadedTranscript is the message-only path used by tests and callers
+// that do not have a full session transcript.
 func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage, width int) string {
+	return renderTranscriptEntries(messageEntries(msgs), turns, width)
+}
+
+func messageEntries(msgs []api.Message) []session.TranscriptEntry {
+	entries := make([]session.TranscriptEntry, 0, len(msgs))
+	for i := range msgs {
+		m := msgs[i]
+		entries = append(entries, session.TranscriptEntry{Message: &m})
+	}
+	return entries
+}
+
+// renderTranscriptEntries renders the replayed live history into scrollback
+// after a resume. User text gets the same accent-bar block and divider as live
+// prompts, assistant text is shown plain, tool calls/results collapse to the
+// same dim one-liners the live agent prints, and compaction entries render as
+// a divider plus summary block.
+func renderTranscriptEntries(entries []session.TranscriptEntry, turns []session.TurnUsage, width int) string {
 	var sb strings.Builder
 	turnUsageIdx := 0
 	started := false
+	pendingFooter := false
 	writeTurnUsage := func() {
+		pendingFooter = false
 		if turnUsageIdx >= len(turns) {
 			return
 		}
@@ -958,16 +1000,33 @@ func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage, width
 			sb.WriteString("\n")
 		}
 	}
-	for _, msg := range msgs {
+	for _, entry := range entries {
+		if entry.Compaction != nil {
+			// The messages before a compaction boundary form a completed
+			// turn; its footer appeared before the divider live.
+			if pendingFooter {
+				writeTurnUsage()
+				sb.WriteString("\n")
+			}
+			sb.WriteString(RenderCompaction(*entry.Compaction, width))
+			continue
+		}
+		if entry.Message == nil {
+			continue
+		}
+		msg := *entry.Message
 		isTurnStart := msg.Role == api.RoleUser && !msg.HasToolResult()
 		if isTurnStart {
 			if started {
-				writeTurnUsage()
+				if pendingFooter {
+					writeTurnUsage()
+				}
 				sb.WriteString("\n")
 			}
 			sb.WriteString(renderTurnDivider(width))
 			sb.WriteString("\n")
 			started = true
+			pendingFooter = true
 		}
 		switch msg.Role {
 		case api.RoleUser:
@@ -998,7 +1057,7 @@ func renderLoadedTranscript(msgs []api.Message, turns []session.TurnUsage, width
 			}
 		}
 	}
-	if started {
+	if started && pendingFooter {
 		writeTurnUsage()
 	}
 	// Usage entries whose messages were compacted away still belong to the

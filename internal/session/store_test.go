@@ -473,3 +473,176 @@ func TestLegacySessionLoadsZeroUsage(t *testing.T) {
 		t.Fatalf("legacy session should have zero usage: %+v turns=%d", snap.Summary, len(snap.TurnUsages))
 	}
 }
+
+func TestCompactionTranscriptPreservesOldMessagesAndSummary(t *testing.T) {
+	s := newTestStore(t)
+	w, err := s.Start(Meta{Title: "compaction transcript"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldQ := userMsg("old question")
+	oldA := assistantMsg("old answer")
+	recentQ := userMsg("recent question")
+	recentA := assistantMsg("recent answer")
+	for _, m := range []api.Message{oldQ, oldA, recentQ, recentA} {
+		if err := w.Append(m, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary := userMsg("[earlier conversation summary]\nshort summary")
+	usage := api.Usage{InputTokens: 107300, OutputTokens: 1700}
+	c := api.Compaction{
+		Strategy:    "Summarize",
+		OldMessages: 2,
+		Summary:     &summary,
+		Usage:       usage,
+	}
+	compacted := []api.Message{summary, recentQ, recentA}
+	if err := w.ReplaceCompaction(compacted, c, "compact"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Append(assistantMsg("after compaction"), "assistant"); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ID()
+	if err := w.Close("quit"); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Messages) != 4 || snap.Messages[0].Content[0].Text != summary.Content[0].Text {
+		t.Fatalf("active messages = %+v", snap.Messages)
+	}
+
+	var textOrder []string
+	var gotCompaction *api.Compaction
+	for _, entry := range snap.Transcript {
+		if entry.Compaction != nil {
+			gotCompaction = entry.Compaction
+			textOrder = append(textOrder, "<compaction>")
+			continue
+		}
+		if entry.Message != nil {
+			textOrder = append(textOrder, entry.Message.Content[0].Text)
+		}
+	}
+	wantOrder := []string{
+		"old question",
+		"old answer",
+		"<compaction>",
+		"recent question",
+		"recent answer",
+		"after compaction",
+	}
+	if strings.Join(textOrder, "|") != strings.Join(wantOrder, "|") {
+		t.Fatalf("transcript order = %v, want %v", textOrder, wantOrder)
+	}
+	if gotCompaction == nil || gotCompaction.Usage != usage || gotCompaction.Strategy != "Summarize" {
+		t.Fatalf("compaction metadata = %+v", gotCompaction)
+	}
+	if gotCompaction.Summary == nil || !strings.Contains(gotCompaction.Summary.Content[0].Text, "short summary") {
+		t.Fatalf("compaction summary = %+v", gotCompaction.Summary)
+	}
+}
+
+func TestMultipleCompactionsKeepOrderWithoutDuplicates(t *testing.T) {
+	s := newTestStore(t)
+	w, err := s.Start(Meta{Title: "multiple compactions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, a2 := userMsg("a1"), assistantMsg("a2")
+	b1, b2 := userMsg("b1"), assistantMsg("b2")
+	for _, m := range []api.Message{a1, a2, b1, b2} {
+		if err := w.Append(m, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum1 := userMsg("[earlier conversation summary]\nsum1")
+	if err := w.ReplaceCompaction(
+		[]api.Message{sum1, b1, b2},
+		api.Compaction{Strategy: "Summarize", OldMessages: 2, Summary: &sum1},
+		"compact",
+	); err != nil {
+		t.Fatal(err)
+	}
+	c1 := userMsg("c1")
+	if err := w.Append(c1, "user"); err != nil {
+		t.Fatal(err)
+	}
+	sum2 := userMsg("[earlier conversation summary]\nsum2")
+	if err := w.ReplaceCompaction(
+		[]api.Message{sum2, c1},
+		api.Compaction{Strategy: "Summarize", OldMessages: 3, Summary: &sum2},
+		"compact",
+	); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ID()
+	w.Close("quit")
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, entry := range snap.Transcript {
+		if entry.Compaction != nil {
+			order = append(order, "<compaction>")
+		} else if entry.Message != nil {
+			order = append(order, entry.Message.Content[0].Text)
+		}
+	}
+	want := []string{"a1", "a2", "<compaction>", "b1", "b2", "<compaction>", "c1"}
+	if strings.Join(order, "|") != strings.Join(want, "|") {
+		t.Fatalf("transcript = %v, want %v", order, want)
+	}
+}
+
+func TestLegacyCompactionReplaceReconstructsTranscript(t *testing.T) {
+	s := newTestStore(t)
+	w, err := s.Start(Meta{Title: "legacy compaction"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldQ, oldA := userMsg("old q"), assistantMsg("old a")
+	recentQ, recentA := userMsg("recent q"), assistantMsg("recent a")
+	for _, m := range []api.Message{oldQ, oldA, recentQ, recentA} {
+		if err := w.Append(m, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary := userMsg("[earlier conversation summary]\nlegacy summary")
+	// Older /compact summarize persisted reason set_messages and no metadata.
+	if err := w.Replace([]api.Message{summary, recentQ, recentA}, "set_messages"); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ID()
+	w.Close("quit")
+	snap, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Messages) != 3 {
+		t.Fatalf("active messages = %d, want 3", len(snap.Messages))
+	}
+	var order []string
+	var comp *api.Compaction
+	for _, entry := range snap.Transcript {
+		if entry.Compaction != nil {
+			comp = entry.Compaction
+			order = append(order, "<compaction>")
+		} else if entry.Message != nil {
+			order = append(order, entry.Message.Content[0].Text)
+		}
+	}
+	want := []string{"old q", "old a", "<compaction>", "recent q", "recent a"}
+	if strings.Join(order, "|") != strings.Join(want, "|") {
+		t.Fatalf("legacy transcript = %v, want %v", order, want)
+	}
+	if comp == nil || comp.Summary == nil || comp.OldMessages != 2 {
+		t.Fatalf("legacy compaction metadata = %+v", comp)
+	}
+}

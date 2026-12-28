@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 type Observer interface {
 	MessageAppended(msg api.Message, reason string) error
 	MessagesReplaced(msgs []api.Message, reason string) error
+	CompactionApplied(msgs []api.Message, compaction api.Compaction) error
 }
 
 // Agent owns one conversation: a provider, a tool registry, a compaction
@@ -45,6 +47,9 @@ type Agent struct {
 	// including the trailing newline after a streamed response. nil writes to
 	// stdout. Quiet suppresses all of it.
 	OnText func(string)
+	// OnCompaction, when non-nil, is called after a compaction rewrote the
+	// live history so the UI can draw the divider and summary in scrollback.
+	OnCompaction func(api.Compaction)
 
 	messages []api.Message
 	observer Observer
@@ -89,6 +94,15 @@ func (a *Agent) notifyReplace(m []api.Message, reason string) {
 	}
 }
 
+func (a *Agent) notifyCompaction(m []api.Message, c api.Compaction) {
+	if a.observer == nil {
+		return
+	}
+	if err := a.observer.CompactionApplied(m, c); err != nil {
+		fmt.Printf("%s[session] %v\n", a.LogPrefix, err)
+	}
+}
+
 // appendMessage is the only place Send/loop grow the conversation, so every
 // persisted message goes through the observer.
 func (a *Agent) appendMessage(m api.Message, reason string) {
@@ -102,9 +116,49 @@ func (a *Agent) replaceMessages(m []api.Message, reason string) {
 	a.notifyReplace(m, reason)
 }
 
-// SetMessages replaces the conversation slice. Used by /compact, /load and
-// session resume to write back a rewritten history.
+// SetMessages replaces the conversation slice. Used by /load and session
+// resume to write back a rewritten history.
 func (a *Agent) SetMessages(m []api.Message) { a.replaceMessages(m, "set_messages") }
+
+// ApplyCompaction swaps in a compacted history and records the display
+// metadata (dropped prefix count, summary message, and any usage spent by the
+// compaction call). Used by both automatic compaction and /compact.
+func (a *Agent) ApplyCompaction(compacted []api.Message, strategy string, usage api.Usage) {
+	before := a.messages
+	if strategy == "" {
+		strategy = compact.StrategyName(a.Compactor)
+	}
+	c := describeCompaction(before, compacted, strategy, usage)
+	a.messages = compacted
+	if a.OnCompaction != nil {
+		a.OnCompaction(c)
+	}
+	a.notifyCompaction(compacted, c)
+}
+
+// describeCompaction infers which leading messages were replaced and which
+// new message (if any) is the summary by comparing the common suffix. All
+// bundled strategies either drop a prefix or replace it with one summary
+// message while preserving the recent tail.
+func describeCompaction(before, after []api.Message, strategy string, usage api.Usage) api.Compaction {
+	common := 0
+	for common < len(before) && common < len(after) {
+		if !reflect.DeepEqual(before[len(before)-1-common], after[len(after)-1-common]) {
+			break
+		}
+		common++
+	}
+	c := api.Compaction{
+		Strategy:    strategy,
+		OldMessages: len(before) - common,
+		Usage:       usage,
+	}
+	if prefix := len(after) - common; prefix > 0 {
+		summary := after[0]
+		c.Summary = &summary
+	}
+	return c
+}
 
 // ClearMessages wipes the conversation history.
 func (a *Agent) ClearMessages() { a.replaceMessages(a.messages[:0], "clear") }
@@ -139,13 +193,14 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 
 	for turn := 0; turn < a.MaxTurns; turn++ {
 		before := a.messages
-		if compacted, err := a.Compactor.Compact(ctx, before); err != nil {
+		if compacted, usage, err := compact.CompactWithUsage(ctx, a.Compactor, before); err != nil {
 			fmt.Printf("%scompaction error: %v (continuing without)\n", a.LogPrefix, err)
 			debug.Recordp("compact", debug.LevelError,
 				fmt.Sprintf("%s: %v", a.compactorName(), err),
 				api.RenderTranscript(before))
 		} else {
-			if len(compacted) != len(before) {
+			changed := !reflect.DeepEqual(before, compacted)
+			if changed {
 				summary := fmt.Sprintf("%s: %d → %d msgs", a.compactorName(), len(before), len(compacted))
 				payload := "--- before (" + fmt.Sprint(len(before)) + " msgs) ---\n" +
 					api.RenderTranscript(before) +
@@ -153,17 +208,17 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 					api.RenderTranscript(compacted)
 				debug.Recordp("compact", debug.LevelInfo, summary, payload)
 			}
-			if a.Verbose && len(compacted) != len(before) {
+			if a.Verbose && changed {
 				fmt.Printf("--- compaction: %d → %d ---\n", len(before), len(compacted))
 				fmt.Print(api.RenderTranscript(before))
 				fmt.Println("---")
 				fmt.Print(api.RenderTranscript(compacted))
 				fmt.Println("---")
 			}
-			if len(compacted) != len(before) {
+			if changed {
 				// Only changed histories are persisted; the bundled compactors
 				// return the input slice unchanged when there's nothing to do.
-				a.replaceMessages(compacted, "compact")
+				a.ApplyCompaction(compacted, compact.StrategyName(a.Compactor), usage)
 			} else {
 				a.messages = compacted
 			}

@@ -222,3 +222,76 @@ func TestSessionsPickerListErrorShown(t *testing.T) {
 		t.Fatalf("list error not shown in modal:\n%s", view)
 	}
 }
+
+func TestResumeRendersCompactionTranscript(t *testing.T) {
+	oldQ := api.Message{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "compacted question"}}}
+	oldA := api.Message{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "compacted answer"}}}
+	summary := api.Message{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "[earlier conversation summary]\nsummary body"}}}
+	recentQ := api.Message{Role: api.RoleUser, Content: []api.Block{{Type: api.BlockText, Text: "kept question"}}}
+	recentA := api.Message{Role: api.RoleAssistant, Content: []api.Block{{Type: api.BlockText, Text: "kept answer"}}}
+	comp := api.Compaction{
+		Strategy:    "Summarize",
+		OldMessages: 2,
+		Summary:     &summary,
+		Usage:       api.Usage{InputTokens: 107300, OutputTokens: 1700},
+	}
+	snap := session.Snapshot{
+		Summary:  session.Summary{ID: "ses_bbb", Title: "Compacted", MessageCount: 3},
+		Messages: []api.Message{summary, recentQ, recentA},
+		Transcript: []session.TranscriptEntry{
+			{Message: &oldQ},
+			{Message: &oldA},
+			{Compaction: &comp},
+			{Message: &recentQ},
+			{Message: &recentA},
+		},
+		TurnUsages: []session.TurnUsage{{
+			Usage: api.Usage{InputTokens: 250, OutputTokens: 12}, CostUSD: 0.005, CostKnown: true,
+		}},
+	}
+	m := newTestHarness()
+	m.width, m.height = 100, 30
+	m.layout()
+	m.output.WriteString("stale scrollback\n")
+	m.sessionHooks = SessionHooks{
+		ActiveID: func() string { return "ses_aaa" },
+		List:     func() ([]session.Summary, error) { return testSummaries(), nil },
+		Resume:   func(string) (SessionSwitch, error) { return SessionSwitch{Snapshot: snap}, nil },
+	}
+	m = openPicker(t, m)
+	m = sendKey(t, m, key(tea.KeyDown))
+	next, cmd := m.Update(key(tea.KeyEnter))
+	m = next.(harness)
+	if cmd == nil {
+		t.Fatal("expected resume command")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(harness)
+	out := m.output.String()
+	if strings.Contains(out, "stale scrollback") {
+		t.Fatalf("stale scrollback survived resume:\n%s", out)
+	}
+	ordered := []string{
+		"compacted question",
+		"compacted answer",
+		"Compaction",
+		"107.3K in · 1.7K out",
+		"summary body",
+		"kept question",
+		"kept answer",
+	}
+	pos := 0
+	for _, want := range ordered {
+		idx := strings.Index(out[pos:], want)
+		if idx < 0 {
+			t.Fatalf("resumed scrollback missing/out-of-order %q:\n%s", want, out)
+		}
+		pos += idx + len(want)
+	}
+	if strings.Count(out, "summary body") != 1 {
+		t.Fatalf("summary should render once:\n%s", out)
+	}
+	if strings.Count(out, "kept question") != 1 {
+		t.Fatalf("recent message should render once:\n%s", out)
+	}
+}

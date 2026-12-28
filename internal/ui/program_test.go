@@ -529,3 +529,21 @@ func sendKey(t *testing.T, m harness, msg tea.KeyMsg) harness {
 	}
 	return next
 }
+
+func TestCurrentWidthTracksWindowResize(t *testing.T) {
+	old := activeViewportWidth.Load()
+	defer activeViewportWidth.Store(old)
+	activeViewportWidth.Store(0)
+
+	m := newTestHarness()
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 132, Height: 40})
+	_ = next.(harness)
+	if got := CurrentWidth(); got != 132 {
+		t.Fatalf("CurrentWidth after resize = %d, want 132", got)
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 96, Height: 30})
+	_ = next.(harness)
+	if got := CurrentWidth(); got != 96 {
+		t.Fatalf("CurrentWidth after second resize = %d, want 96", got)
+	}
+}

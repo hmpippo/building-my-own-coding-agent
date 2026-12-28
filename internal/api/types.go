@@ -116,6 +116,18 @@ func (u Usage) Add(other Usage) Usage {
 	}
 }
 
+// Compaction describes one history rewrite for display and persistence.
+// OldMessages is the number of leading messages compacted (summarized or
+// dropped); Summary is the synthetic message inserted at the front when a
+// summarizing strategy ran. Usage is the provider usage of the compaction
+// call itself (zero for drop-only strategies).
+type Compaction struct {
+	Strategy    string   `json:"strategy,omitempty"`
+	OldMessages int      `json:"old_messages,omitempty"`
+	Summary     *Message `json:"summary,omitempty"`
+	Usage       Usage    `json:"usage,omitempty"`
+}
+
 // RenderTranscript serializes messages to a human-readable transcript.
 // Used by summarization prompts and compaction logs.
 func RenderTranscript(msgs []Message) string {

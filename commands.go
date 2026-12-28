@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -469,7 +470,7 @@ func cmdSubagents(_ string, out io.Writer) {
 }
 
 func cmdCompact(args string, out io.Writer) {
-	strategy := rootAgent.Compactor
+	var strategy compact.CompactionStrategy = rootAgent.Compactor
 	switch strings.ToLower(args) {
 	case "":
 		// use the configured compactor
@@ -487,14 +488,17 @@ func cmdCompact(args string, out io.Writer) {
 	}
 
 	before := rootAgent.Messages()
-	compacted, err := strategy.Compact(context.Background(), before)
+	compacted, usage, err := compact.CompactWithUsage(context.Background(), strategy, before)
 	if err != nil {
 		fmt.Fprintf(out, "compaction error: %v\n", err)
 		return
 	}
-	rootAgent.SetMessages(compacted)
+	changed := !reflect.DeepEqual(before, compacted)
+	if changed {
+		rootAgent.ApplyCompaction(compacted, compact.StrategyName(strategy), usage)
+	}
 	fmt.Fprintln(out, ui.Dimmed(fmt.Sprintf("compacted: %d → %d messages", len(before), len(compacted))))
-	if rootAgent.Verbose && len(before) != len(compacted) {
+	if rootAgent.Verbose && changed {
 		ui.PrintCompaction(out, before, compacted)
 	}
 }

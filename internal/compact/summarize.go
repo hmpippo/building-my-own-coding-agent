@@ -23,12 +23,19 @@ const defaultSummarizeInstructions = `Summarize the following conversation conci
 	`needed to continue the conversation. Output the summary directly with no preamble.`
 
 func (s *Summarize) Compact(ctx context.Context, messages []api.Message) ([]api.Message, error) {
+	out, _, err := s.CompactWithUsage(ctx, messages)
+	return out, err
+}
+
+// CompactWithUsage also returns resp.Usage so the divider can show how many
+// tokens the summarization call itself consumed.
+func (s *Summarize) CompactWithUsage(ctx context.Context, messages []api.Message) ([]api.Message, api.Usage, error) {
 	if len(messages) < s.Threshold {
-		return messages, nil
+		return messages, api.Usage{}, nil
 	}
 	split := SafeSplitPoint(messages, len(messages)-s.KeepRecent)
 	if split == 0 {
-		return messages, nil
+		return messages, api.Usage{}, nil
 	}
 	old, recent := messages[:split], messages[split:]
 
@@ -43,7 +50,7 @@ func (s *Summarize) Compact(ctx context.Context, messages []api.Message) ([]api.
 		Content: []api.Block{{Type: api.BlockText, Text: prompt}},
 	}}, nil)
 	if err != nil {
-		return messages, fmt.Errorf("summarize: %w", err)
+		return messages, api.Usage{}, fmt.Errorf("summarize: %w", err)
 	}
 
 	var summary string
@@ -54,12 +61,11 @@ func (s *Summarize) Compact(ctx context.Context, messages []api.Message) ([]api.
 		}
 	}
 	if summary == "" {
-		return messages, errors.New("summarize: empty response")
+		return messages, resp.Usage, errors.New("summarize: empty response")
 	}
 
-	fmt.Printf("[compacted %d messages → summary]\n", len(old))
 	return append([]api.Message{{
 		Role:    api.RoleUser,
 		Content: []api.Block{{Type: api.BlockText, Text: "[earlier conversation summary]\n" + summary}},
-	}}, recent...), nil
+	}}, recent...), resp.Usage, nil
 }

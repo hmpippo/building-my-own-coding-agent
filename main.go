@@ -423,6 +423,9 @@ func main() {
 	activeTokenBudget = cfg.tokenBudget
 	rootAgent.Compactor = compact.WithLogging(&compact.TokenBudget{MaxTokens: cfg.tokenBudget}, ".harness_compaction.log")
 	rootAgent.MaxTurns = 500
+	rootAgent.OnCompaction = func(c api.Compaction) {
+		fmt.Print(ui.RenderCompaction(c, ui.CurrentWidth()))
+	}
 
 	// Session persistence: every message boundary appends a synced JSONL line
 	// under .harness/threads/. A failed store is non-fatal — the harness still

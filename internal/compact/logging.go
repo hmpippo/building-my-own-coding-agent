@@ -23,21 +23,28 @@ func WithLogging(inner CompactionStrategy, path string) *LoggingStrategy {
 }
 
 func (l *LoggingStrategy) Compact(ctx context.Context, messages []api.Message) ([]api.Message, error) {
+	out, _, err := l.CompactWithUsage(ctx, messages)
+	return out, err
+}
+
+// CompactWithUsage preserves the inner strategy's provider usage while
+// logging the same before/after diff.
+func (l *LoggingStrategy) CompactWithUsage(ctx context.Context, messages []api.Message) ([]api.Message, api.Usage, error) {
 	before := messages
-	after, err := l.Inner.Compact(ctx, messages)
+	after, usage, err := CompactWithUsage(ctx, l.Inner, messages)
 	if err != nil {
-		return after, err
+		return after, usage, err
 	}
 	if len(after) == len(before) {
-		return after, nil
+		return after, usage, nil
 	}
 	if l.FilePath == "" {
-		return after, nil
+		return after, usage, nil
 	}
 	if writeErr := l.writeEvent(before, after); writeErr != nil {
 		fmt.Printf("compaction log write failed: %v\n", writeErr)
 	}
-	return after, nil
+	return after, usage, nil
 }
 
 func (l *LoggingStrategy) writeEvent(before, after []api.Message) error {

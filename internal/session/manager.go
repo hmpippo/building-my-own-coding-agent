@@ -117,8 +117,8 @@ func (m *Manager) MessageAppended(msg api.Message, reason string) error {
 	return w.Append(msg, reason)
 }
 
-// MessagesReplaced implements agent.Observer for compaction, /compact, and
-// /load rewrites of the live history.
+// MessagesReplaced implements agent.Observer for /load and clear rewrites of
+// the live history.
 func (m *Manager) MessagesReplaced(msgs []api.Message, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -130,6 +130,21 @@ func (m *Manager) MessagesReplaced(msgs []api.Message, reason string) error {
 		return err
 	}
 	return w.Replace(msgs, reason)
+}
+
+// CompactionApplied implements agent.Observer for automatic compaction and
+// /compact, persisting the compacted history plus its display metadata.
+func (m *Manager) CompactionApplied(msgs []api.Message, compaction api.Compaction) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(msgs) == 0 && m.active == nil {
+		return nil
+	}
+	w, err := m.ensureActiveForMessages(msgs)
+	if err != nil {
+		return err
+	}
+	return w.ReplaceCompaction(msgs, compaction, "compact")
 }
 
 // ensureActive returns the active writer, lazily creating a session whose

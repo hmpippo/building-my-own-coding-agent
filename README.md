@@ -1,10 +1,6 @@
 # Build Your Own Coding Agent
 
-[![ci](https://github.com/betta-tech/byo-coding-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/betta-tech/byo-coding-agent/actions/workflows/ci.yml)
-
-📖 **Read the book online:** [byoharness.dev](https://byoharness.dev) · [byoharness.dev/es](https://byoharness.dev/es/)
-
-🌐 **Languages:** **English** · [Español](README.es.md)
+[![ci](https://github.com/hmpippo/building-my-own-coding-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/hmpippo/building-my-own-coding-agent/actions/workflows/ci.yml)
 
 A hands-on introduction to **harness engineering** — the discipline of building the scaffolding around an LLM that turns it into a useful agent. You'll build a working AI coding agent in Go, then experiment with the parts that matter: providers, tools, compaction strategies, and permissions.
 
@@ -37,8 +33,8 @@ A terminal-based coding agent (~600 lines of Go) that:
 ## Quick start
 
 ```sh
-git clone git@github.com:betta-tech/byo-coding-agent.git
-cd byo-coding-agent
+git clone git@github.com:hmpippo/building-my-own-coding-agent.git
+cd building-my-own-coding-agent
 export ANTHROPIC_API_KEY=sk-ant-...
 go run .
 ```
@@ -272,13 +268,10 @@ Each one is a worthwhile next chapter.
 
 ## Documentation
 
-Three flavors of docs, for the three reasons people read this repo:
-
 - [`examples/minimal/`](examples/minimal/) — a single-file (~130 lines) version of the agent loop, no abstractions. The fastest way to see "the essence" before any harness machinery shows up. Run with `go run ./examples/minimal`.
-- [`follow_along/`](follow_along/en/README.md) — chapter-length narrative on the *why* of every layer in the harness, in the order it was built. Read in order; about an hour total. Available in [English](follow_along/en/README.md) and [Spanish](follow_along/es/README.md).
-- [`how-to/`](how-to/en/README.md) — short recipe-style references for the extension tasks people actually do: [add a tool](how-to/en/add-a-tool.md), [add a provider](how-to/en/add-a-provider.md), [add a permission policy](how-to/en/add-a-permission-policy.md). Also bilingual.
+- [`follow_along/`](follow_along/en/README.md) — chapter-length narrative on the *why* of every layer in the harness, in the order it was built. Read in order; about an hour total.
 
-If you want a quick taste, start with `examples/minimal/`. If you want the full story, read `follow_along/` in order. If you've already built it and want to extend it, jump to `how-to/`.
+If you want a quick taste, start with `examples/minimal/`. If you want the full story, read `follow_along/` in order.
 
 ## Acknowledgments
 

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,10 @@ type event struct {
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
 
+	// Compaction is present on replace events produced by compaction so a
+	// resumed transcript can draw the divider, summary, and token stats.
+	Compaction *api.Compaction `json:"compaction,omitempty"`
+
 	// Usage events carry one turn's delta in Usage/CostUSD/CostKnown and the
 	// running session totals in the Total* fields. End events repeat the final
 	// totals so the file states them explicitly even without replaying.
@@ -107,11 +112,25 @@ type TurnUsage struct {
 	CostKnown bool
 }
 
-// Snapshot is a fully replayed session: metadata plus the live message slice.
+// TranscriptEntry is one item in a session's display transcript: either a
+// regular message or a compaction boundary (divider plus optional summary).
+type TranscriptEntry struct {
+	Message    *api.Message
+	Compaction *api.Compaction
+}
+
+// Snapshot is a fully replayed session: metadata, the live message slice, and
+// the full display transcript (including messages removed by compaction).
 type Snapshot struct {
 	Summary    Summary
 	Messages   []api.Message
 	TurnUsages []TurnUsage
+	Transcript []TranscriptEntry
+}
+
+type pendingMessage struct {
+	msg     api.Message
+	emitted bool // already shown (e.g. as the summary inside a compaction)
 }
 
 // Store owns a directory of session files. Concurrent writes to different
@@ -237,15 +256,17 @@ func (s *Store) Load(id string) (Snapshot, error) {
 	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 
 	var (
-		summary   Summary
-		messages  []api.Message
-		turns     []TurnUsage
-		hasUsage  bool
-		costKnown = true
-		sawHeader bool
-		lineNo    int
-		nextLine  []byte
-		hasNext   bool
+		summary    Summary
+		messages   []api.Message
+		pending    []pendingMessage
+		transcript []TranscriptEntry
+		turns      []TurnUsage
+		hasUsage   bool
+		costKnown  = true
+		sawHeader  bool
+		lineNo     int
+		nextLine   []byte
+		hasNext    bool
 	)
 
 	// Scanner doesn't tell us whether the current line is the last one until
@@ -301,10 +322,11 @@ func (s *Store) Load(id string) (Snapshot, error) {
 				continue
 			}
 			messages = append(messages, *ev.Message)
+			pending = append(pending, pendingMessage{msg: *ev.Message})
 			summary.Ended = false
 			summary.EndReason = ""
 		case eventReplace:
-			messages = append([]api.Message(nil), ev.Messages...)
+			messages, transcript, pending = applyReplacement(messages, pending, transcript, ev)
 			summary.Ended = false
 			summary.EndReason = ""
 		case eventMeta:
@@ -351,13 +373,162 @@ func (s *Store) Load(id string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("session %s: missing header", id)
 	}
 
+	// Flush whatever survived compaction (or was appended after it) as normal
+	// transcript messages. Emitted summaries are skipped so replay shows the
+	// summary once, at its compaction divider.
+	for _, p := range pending {
+		if p.emitted {
+			continue
+		}
+		m := p.msg
+		transcript = append(transcript, TranscriptEntry{Message: &m})
+	}
+
+	oldMessages := append([]api.Message(nil), messages...)
 	messages = repairMessages(messages)
+	if len(messages) > len(oldMessages) {
+		for _, m := range messages[len(oldMessages):] {
+			mm := m
+			transcript = append(transcript, TranscriptEntry{Message: &mm})
+		}
+	} else if len(messages) == len(oldMessages) && len(messages) > 0 {
+		// repairMessages may have appended a synthetic tool_result to the
+		// final message; mirror that in the replay so live and resumed match.
+		for i := len(transcript) - 1; i >= 0; i-- {
+			if transcript[i].Message == nil {
+				continue
+			}
+			if reflect.DeepEqual(*transcript[i].Message, oldMessages[len(oldMessages)-1]) {
+				m := messages[len(messages)-1]
+				transcript[i].Message = &m
+				break
+			}
+		}
+	}
+
 	summary.MessageCount = len(messages)
 	summary.CostKnown = hasUsage && costKnown
 	if summary.Title == "" {
 		summary.Title = "untitled session"
 	}
-	return Snapshot{Summary: summary, Messages: messages, TurnUsages: turns}, nil
+	return Snapshot{Summary: summary, Messages: messages, TurnUsages: turns, Transcript: transcript}, nil
+}
+
+// applyReplacement folds one replace event into the replayed active messages
+// and display transcript. Compaction replaces keep the compacted prefix in
+// the transcript, insert a compaction entry, and carry surviving tail messages
+// forward with their pending state; a plain replace (/load, clear) resets the
+// displayed transcript to the new history.
+func applyReplacement(prev []api.Message, pending []pendingMessage, transcript []TranscriptEntry, ev event) ([]api.Message, []TranscriptEntry, []pendingMessage) {
+	after := append([]api.Message(nil), ev.Messages...)
+
+	isCompaction := ev.Compaction != nil
+	var c api.Compaction
+	if isCompaction {
+		c = *ev.Compaction
+	} else if legacyCompaction(ev, prev, after) {
+		c = inferLegacyCompaction(prev, after)
+		isCompaction = true
+	}
+	if !isCompaction {
+		reset := make([]TranscriptEntry, 0, len(after))
+		nextPending := make([]pendingMessage, 0, len(after))
+		for i := range after {
+			m := after[i]
+			reset = append(reset, TranscriptEntry{Message: &m})
+			nextPending = append(nextPending, pendingMessage{msg: m})
+		}
+		return after, reset, nextPending
+	}
+
+	common := commonSuffixMessages(prev, after)
+	replaced := len(prev) - common
+	if replaced < 0 {
+		replaced = 0
+	}
+	for i := 0; i < replaced && i < len(prev); i++ {
+		emitted := i < len(pending) && pending[i].emitted
+		if emitted {
+			continue
+		}
+		m := prev[i]
+		transcript = append(transcript, TranscriptEntry{Message: &m})
+	}
+	cc := c
+	if cc.OldMessages == 0 && replaced > 0 {
+		cc.OldMessages = replaced
+	}
+	transcript = append(transcript, TranscriptEntry{Compaction: &cc})
+
+	nextPending := make([]pendingMessage, len(after))
+	prefixLen := len(after) - common
+	for i := 0; i < prefixLen; i++ {
+		emitted := i == 0 && cc.Summary != nil && reflect.DeepEqual(after[i], *cc.Summary)
+		nextPending[i] = pendingMessage{msg: after[i], emitted: emitted}
+	}
+	for j := 0; j < common; j++ {
+		oldIdx := len(prev) - common + j
+		emitted := oldIdx >= 0 && oldIdx < len(pending) && pending[oldIdx].emitted
+		nextPending[prefixLen+j] = pendingMessage{msg: after[prefixLen+j], emitted: emitted}
+	}
+	return after, transcript, nextPending
+}
+
+// legacyCompaction detects replace events written before compaction metadata
+// existed. Old files used reason "compact" for automatic compaction and
+// "set_messages" (with a summary prefix or a preserved suffix) for /compact.
+// A no-op rewrite (nothing dropped or replaced) is never a compaction.
+func legacyCompaction(ev event, prev, after []api.Message) bool {
+	if ev.Reason != "compact" && ev.Reason != "set_messages" {
+		return false
+	}
+	if len(prev) == 0 {
+		return false
+	}
+	common := commonSuffixMessages(prev, after)
+	if common == len(prev) {
+		return false
+	}
+	if ev.Reason == "compact" {
+		return true
+	}
+	if len(after) == 0 {
+		return false
+	}
+	if isSummaryMessage(after[0]) {
+		return true
+	}
+	return len(after) < len(prev) && common == len(after)
+}
+
+func inferLegacyCompaction(prev, after []api.Message) api.Compaction {
+	common := commonSuffixMessages(prev, after)
+	c := api.Compaction{OldMessages: len(prev) - common}
+	if len(after) > common {
+		summary := after[0]
+		c.Summary = &summary
+	}
+	return c
+}
+
+func isSummaryMessage(m api.Message) bool {
+	for _, b := range m.Content {
+		if b.Type == api.BlockText && strings.HasPrefix(b.Text, "[earlier conversation summary]") {
+			return true
+		}
+	}
+	return false
+}
+
+func commonSuffixMessages(a, b []api.Message) int {
+	n := 0
+	for n < len(a) && n < len(b) {
+		if !reflect.DeepEqual(a[len(a)-1-n], b[len(b)-1-n]) {
+			break
+		}
+		n++
+	}
+	return n
 }
 
 // Reopen loads a session and opens its file for appending, recording a
@@ -538,14 +709,24 @@ func (w *Writer) RecordUsage(turn api.Usage, costUSD float64, costKnown bool) er
 }
 
 // Replace records the whole live history after something rewrote it
-// (compaction, /load, /compact).
+// (/load, clear).
 func (w *Writer) Replace(msgs []api.Message, reason string) error {
+	return w.replace(msgs, nil, reason)
+}
+
+// ReplaceCompaction records a compaction rewrite together with its display
+// metadata so resume can replay the full transcript around the boundary.
+func (w *Writer) ReplaceCompaction(msgs []api.Message, c api.Compaction, reason string) error {
+	return w.replace(msgs, &c, reason)
+}
+
+func (w *Writer) replace(msgs []api.Message, c *api.Compaction, reason string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return errors.New("session: writer is closed")
 	}
-	ev := event{Type: eventReplace, Reason: reason, Messages: msgs}
+	ev := event{Type: eventReplace, Reason: reason, Messages: msgs, Compaction: c}
 	if err := w.writeLocked(ev); err != nil {
 		return err
 	}
