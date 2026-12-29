@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	defaultMaxDownloadBytes int64 = 5 << 20 // cap raw response reads at 5 MiB
-	defaultMaxOutputBytes         = 48 << 10 // cap returned content at 48 KiB
+	defaultMaxDownloadBytes int64 = 5 << 20                // cap raw response reads at 5 MiB
+	defaultMaxOutputBytes         = api.MaxToolResultBytes // same cap the agent loop enforces
 	webFetchUserAgent             = "byo-coding-agent/1.0 (web_fetch)"
 	webFetchAccept                = "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.5, */*;q=0.1"
 )

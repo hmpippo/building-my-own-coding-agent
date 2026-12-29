@@ -53,6 +53,9 @@ type Agent struct {
 
 	messages []api.Message
 	observer Observer
+	// clampWarned is set after the first request-time clamp notice so a
+	// resumed session with old oversize messages prints it once, not per turn.
+	clampWarned bool
 }
 
 func New(p provider.Provider, system string, tools *tool.Registry) *Agent {
@@ -168,6 +171,11 @@ func (a *Agent) ClearMessages() { a.replaceMessages(a.messages[:0], "clear") }
 // assistant text concatenation, which is printed live as it arrives for
 // the root agent and silently accumulated for subagents.
 func (a *Agent) Send(ctx context.Context, prompt string) (string, error) {
+	// Refuse oversize prompts rather than silently truncating the user's own
+	// text; the model never sees a partial message without the user knowing.
+	if len(prompt) > api.MaxMessageBytes {
+		return "", fmt.Errorf("prompt is %d bytes, over the %d byte limit; trim it or write it to a file and reference the path", len(prompt), api.MaxMessageBytes)
+	}
 	a.appendMessage(api.Message{
 		Role:    api.RoleUser,
 		Content: []api.Block{{Type: api.BlockText, Text: prompt}},
@@ -230,8 +238,16 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 			err      error
 			streamed bool // this turn's text was already printed as deltas
 		)
+		// Request-time guard for messages that bypassed the capture-time cap
+		// (a loaded session file). Projected onto a copy: stored history is not
+		// rewritten here.
+		reqMsgs, clamped := api.ClampMessages(a.messages)
+		if clamped && !a.clampWarned {
+			a.clampWarned = true
+			fmt.Printf("%s[context] some stored messages exceeded %d bytes and were truncated for the model\n", a.LogPrefix, api.MaxMessageBytes)
+		}
 		if sp, ok := a.Provider.(provider.StreamingProvider); ok {
-			resp, err = sp.Stream(ctx, a.messages, defs, func(delta string) {
+			resp, err = sp.Stream(ctx, reqMsgs, defs, func(delta string) {
 				if delta == "" {
 					return
 				}
@@ -239,7 +255,7 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 				a.writeText(delta)
 			})
 		} else {
-			resp, err = a.Provider.Send(ctx, a.messages, defs)
+			resp, err = a.Provider.Send(ctx, reqMsgs, defs)
 		}
 		if streamed {
 			a.writeText("\n") // close the line before logs, tools, or an error
@@ -270,9 +286,12 @@ func (a *Agent) loop(ctx context.Context) (string, error) {
 				hasToolCall = true
 				result, isErr := a.executeTool(ctx, b.ToolName, b.ToolInput)
 				toolResults = append(toolResults, api.Block{
-					Type:       api.BlockToolResult,
-					ToolUseID:  b.ToolUseID,
-					ToolResult: result,
+					Type:      api.BlockToolResult,
+					ToolUseID: b.ToolUseID,
+					// Cap at capture time so history, session file, and what the
+					// model saw agree. The full output is already in the debug
+					// log (executeTool records it before returning).
+					ToolResult: api.ClampText(result, api.MaxToolResultBytes),
 					IsError:    isErr,
 				})
 			}
