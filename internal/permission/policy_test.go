@@ -101,8 +101,11 @@ func TestAskOnceRemembersApprovalsOnly(t *testing.T) {
 	f := &fakeConfirmer{answer: true}
 	p := NewAskOnce(f.confirm)
 
-	if !p.Check(req("bash")) || !p.Check(req("bash")) {
-		t.Fatal("approved bash should pass")
+	if !p.Check(req("bash")) {
+		t.Fatal("first bash call should be approved")
+	}
+	if !p.Check(req("bash")) {
+		t.Fatal("second bash call should use the remembered approval")
 	}
 	if f.calls != 1 {
 		t.Errorf("confirm calls for repeated bash = %d, want 1", f.calls)
