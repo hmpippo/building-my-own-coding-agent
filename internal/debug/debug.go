@@ -42,9 +42,9 @@ type Event struct {
 }
 
 const (
-	ringCapacity      = 500
-	maxPayloadBytes   = 100 * 1024 // per-event cap to keep memory bounded
-	truncationMarker  = "\n…[truncated]"
+	ringCapacity     = 500
+	maxPayloadBytes  = 100 * 1024 // per-event cap to keep memory bounded
+	truncationMarker = "\n…[truncated]"
 )
 
 var (

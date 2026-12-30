@@ -11,6 +11,7 @@
 - `internal/permission/` — tool approval policies (AlwaysAllow, AlwaysAsk, AllowList, AskOnce) and the Switch shared by root + subagents.
 - `internal/agent/` — the agent loop. One `Agent` per conversation.
 - `internal/subagent/` — `Subagent` interface + research subagent + active tracker.
+- `internal/skill/` — Agent Skills (`SKILL.md`) loader: scans skill roots, renders the catalog, backs the `load_skill` tool.
 - `internal/ui/` — banner, spinner, the Bubble Tea program that owns the UI.
 
 ## Conventions
@@ -40,3 +41,7 @@ go vet ./...     # before committing
 - `AGENTS.md` — this file. Lives at the repo root and is committed because
   it's documentation; in a real project you'd decide per-repo whether to
   track it.
+- `<project>/.agents/skills/<name>/SKILL.md` (and `.claude/skills/`,
+  `~/.agents/skills/`, `~/.claude/skills/`) — Agent Skills, following the
+  agentskills.io format. Only the name/description catalog is in the system
+  prompt; bodies load on demand via `load_skill`.

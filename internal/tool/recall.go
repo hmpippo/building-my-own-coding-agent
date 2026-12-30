@@ -21,7 +21,7 @@ func init() { Default.Register(&RecallTool{}) }
 
 func (RecallTool) Definition() api.ToolDef {
 	return api.ToolDef{
-		Name: "recall",
+		Name:        "recall",
 		Description: "Search the agent's persistent memory of past sessions. Returns dates, tags, summaries, and file paths for matching sessions — read_file on a returned path to see the full transcript. Recent sessions are already in your context as part of the system prompt; check there first.",
 		InputSchema: map[string]any{
 			"query": map[string]any{

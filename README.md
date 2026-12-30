@@ -239,12 +239,38 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | `/save [path]` | Save the conversation as JSON (default `.harness_session.json`) |
 | `/load [path]` | Replace the conversation with a saved JSON file |
 | `/tools` | List registered tools |
+| `/skills` | List installed skills and the directories they were loaded from |
+| `/context` | Show the `AGENTS.md` context and skills catalog added to the system prompt |
 | `/subagents` | List registered and in-flight subagents |
 | `/compact [sliding\|token\|summarize\|none]` | Run compaction (configured strategy, or ad-hoc one) |
 | `/verbose [on\|off]` | Toggle before/after printing on compaction |
 | `/copy [n]` | Copy the newest (or `n`th-newest) assistant reply to the clipboard |
 | `/mouse [on\|off]` | Toggle terminal mouse reporting (on by default; off = native drag-select) |
 | `/exit` | Quit gracefully, running the session summary (`ctrl-d` twice skips it) |
+
+## Skills
+
+Skills are on-demand instruction packs following the [Agent Skills](https://agentskills.io) format — a directory with a `SKILL.md` whose YAML frontmatter names it and says when to use it:
+
+```markdown
+---
+name: deploy
+description: Use when shipping a release. Covers the build, tag, and deploy checklist.
+---
+
+# Deploying
+
+1. Run `go test ./...`
+2. ...
+```
+
+Drop it in one of these locations (project before user, `.agents` before `.claude`):
+
+- `<project>/.agents/skills/<name>/SKILL.md` — cross-client convention
+- `<project>/.claude/skills/<name>/SKILL.md` — Claude Code compatibility
+- `~/.agents/skills/<name>/SKILL.md`, `~/.claude/skills/<name>/SKILL.md`
+
+Only the catalog (name + description + path) goes into the system prompt. When a task matches a description, the model calls the `load_skill` tool to pull in the full body, which also reports the skill's directory so bundled scripts and references can be opened with the normal tools. `/skills` lists what loaded; `/context` shows the catalog the model sees. Skills are read at startup, like `mcp.json` and `AGENTS.md` — restart after adding one.
 
 ## Now try
 

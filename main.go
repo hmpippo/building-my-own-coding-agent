@@ -29,6 +29,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/skill"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/tool"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
@@ -370,6 +371,19 @@ func main() {
 		}
 	}
 
+	// Skills use progressive disclosure: only the catalog (name, description,
+	// path) goes into the system prompt here; bodies are fetched on demand by
+	// the load_skill tool reading skill.Default. Loaded last so the memory
+	// preamble keeps its place in the stable prompt prefix.
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	skills, skillWarnings := skill.Load(skill.DefaultRoots(cwd, home)...)
+	skill.Default = skills
+	for _, w := range skillWarnings {
+		fmt.Fprintf(os.Stderr, "skills: %s\n", w)
+	}
+	activeSysPrompt += skills.Index()
+
 	llm, err := newProvider(cfg, activeSysPrompt)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provider: %v\n", err)
@@ -442,7 +456,6 @@ func main() {
 	if store, storeErr := session.Open(".harness/threads"); storeErr != nil {
 		fmt.Fprintf(os.Stderr, "sessions: %v (continuing without persistence)\n", storeErr)
 	} else {
-		cwd, _ := os.Getwd()
 		activeSessions = session.NewManager(store, session.Meta{
 			Cwd:      cwd,
 			Provider: ProviderKind(llm),

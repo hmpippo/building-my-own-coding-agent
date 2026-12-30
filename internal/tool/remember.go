@@ -20,7 +20,7 @@ func init() { Default.Register(&RememberTool{}) }
 
 func (RememberTool) Definition() api.ToolDef {
 	return api.ToolDef{
-		Name: "remember",
+		Name:        "remember",
 		Description: "Record a fact, decision, or preference into the agent's persistent memory so it carries across sessions. Use sparingly for things the user genuinely wants to persist (project conventions, preferences, important decisions). Don't dump every tool call here.",
 		InputSchema: map[string]any{
 			"content": map[string]any{

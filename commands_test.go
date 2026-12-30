@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/skill"
 )
 
 // testDoc exercises every block kind so a round-trip failure points at the
@@ -120,6 +122,66 @@ func TestCommandOutputModalHeuristic(t *testing.T) {
 		if got := commandOutputShouldOpenModal(tc.text); got != tc.want {
 			t.Errorf("%s: commandOutputShouldOpenModal = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// withSkills swaps the package-level skill registry for one built from a temp
+// root, restoring the original when the test ends.
+func withSkills(t *testing.T, files map[string]string) {
+	t.Helper()
+	root := t.TempDir()
+	for rel, content := range files {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg, warnings := skill.Load(root)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected skill warnings: %v", warnings)
+	}
+	old := skill.Default
+	skill.Default = reg
+	t.Cleanup(func() { skill.Default = old })
+}
+
+func TestSkillsCommandListsAndReportsEmpty(t *testing.T) {
+	if _, ok := commands["skills"]; !ok {
+		t.Fatal("/skills command not registered")
+	}
+
+	withSkills(t, nil)
+	var buf bytes.Buffer
+	cmdSkills("", &buf)
+	if !strings.Contains(buf.String(), "no skills installed") {
+		t.Errorf("empty state output = %q", buf.String())
+	}
+
+	withSkills(t, map[string]string{
+		"deploy/SKILL.md": "---\nname: deploy\ndescription: Use when shipping.\n---\nbody",
+	})
+	buf.Reset()
+	cmdSkills("", &buf)
+	out := buf.String()
+	for _, want := range []string{"deploy", "Use when shipping.", "SKILL.md"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/skills output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestContextCommandIncludesSkillsCatalog(t *testing.T) {
+	withSkills(t, map[string]string{
+		"deploy/SKILL.md": "---\nname: deploy\ndescription: Use when shipping.\n---\nbody",
+	})
+	var buf bytes.Buffer
+	cmdContext("", &buf)
+	out := buf.String()
+	if !strings.Contains(out, "# Skills") || !strings.Contains(out, "`deploy`") {
+		t.Errorf("/context output should include the skills catalog:\n%s", out)
 	}
 }
 

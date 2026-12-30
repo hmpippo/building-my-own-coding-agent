@@ -21,6 +21,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/skill"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
 )
@@ -45,7 +46,8 @@ func init() {
 	commands["new"] = command{description: "start a new session (current one is saved)", run: cmdNew}
 	commands["sessions"] = command{description: "browse saved sessions and resume one", run: cmdSessions}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
-	commands["context"] = command{description: "show the AGENTS.md project context added to the system prompt", run: cmdContext}
+	commands["context"] = command{description: "show the AGENTS.md context and skills catalog added to the system prompt", run: cmdContext}
+	commands["skills"] = command{description: "list installed skills and the directories they were loaded from", run: cmdSkills}
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
 	commands["compact"] = command{
 		description: "run compaction now (optionally with a specific strategy)",
@@ -436,16 +438,43 @@ func cmdSessions(_ string, out io.Writer) {
 	}
 }
 
-// cmdContext prints what loadAgentsContext() returns. It re-reads AGENTS.md
-// from disk rather than showing the startup snapshot, so the output reflects
-// the file as it is now.
+// cmdContext prints the project-level prompt additions: AGENTS.md and the
+// skills catalog. AGENTS.md is re-read from disk so the output reflects the
+// file as it is now; the skills catalog is the startup snapshot the model
+// actually saw (skills are not hot-reloaded).
 func cmdContext(_ string, out io.Writer) {
 	ctx := loadAgentsContext()
-	if ctx == "" {
-		fmt.Fprintln(out, ui.Dimmed("no AGENTS.md in the working directory — nothing added to the system prompt"))
+	cat := skill.Default.Index()
+	if ctx == "" && cat == "" {
+		fmt.Fprintln(out, ui.Dimmed("no AGENTS.md or skills in the working directory — nothing added to the system prompt"))
 		return
 	}
-	fmt.Fprint(out, ctx)
+	if ctx != "" {
+		fmt.Fprint(out, ctx)
+	}
+	if cat != "" {
+		fmt.Fprint(out, cat)
+	}
+}
+
+func cmdSkills(_ string, out io.Writer) {
+	all := skill.Default.All()
+	if len(all) == 0 {
+		fmt.Fprintln(out, ui.Dimmed("no skills installed"))
+	} else {
+		fmt.Fprintf(out, "%s\n", ui.Dimmed(fmt.Sprintf("%d skills available:", len(all))))
+		for _, s := range all {
+			fmt.Fprintf(out, "  %s  %s\n", ui.Cyan(s.Name), ui.Dimmed(s.Description))
+			fmt.Fprintf(out, "    %s\n", ui.Dimmed(s.Source))
+		}
+	}
+	roots := skill.Default.Roots()
+	if len(roots) > 0 {
+		fmt.Fprintln(out, ui.Dimmed("searched:"))
+		for _, r := range roots {
+			fmt.Fprintln(out, "  "+r)
+		}
+	}
 }
 
 func cmdTools(_ string, out io.Writer) {

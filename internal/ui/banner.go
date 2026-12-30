@@ -106,17 +106,17 @@ const shineBase = 39
 // settles smoothly into the base color so cells outside the streak look
 // the same regardless of whether the animation is running.
 var shineGradient = [...]int{
-	231,        // d=0  pure white core
-	195,        // d=1
-	159,        // d=2
-	123,        // d=3
-	87,         // d=4
-	51,         // d=5
-	45,         // d=6
-	shineBase,  // d=7
-	shineBase,  // d=8
-	shineBase,  // d=9
-	shineBase,  // d≥10 settled base
+	231,       // d=0  pure white core
+	195,       // d=1
+	159,       // d=2
+	123,       // d=3
+	87,        // d=4
+	51,        // d=5
+	45,        // d=6
+	shineBase, // d=7
+	shineBase, // d=8
+	shineBase, // d=9
+	shineBase, // d≥10 settled base
 }
 
 // shineColor256 returns the 256-color foreground for a banner cell. Two
