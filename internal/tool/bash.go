@@ -49,6 +49,7 @@ func (BashTool) Execute(ctx context.Context, rawInput string) (string, bool) {
 
 	capture := &limitedBuffer{limit: maxBashCaptureBytes, onOverflow: cancel}
 	cmd := exec.CommandContext(runCtx, "sh", "-c", in.Command)
+	configureProcessGroup(cmd)
 	cmd.Stdout = capture
 	cmd.Stderr = capture
 	err := cmd.Run()
