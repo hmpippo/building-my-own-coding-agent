@@ -16,7 +16,9 @@ type Request struct {
 }
 
 // Confirmer asks the user and returns their answer. main wires it to the
-// TUI approval modal; tests pass a fake.
+// TUI approval modal; tests pass a fake. It may be called concurrently, e.g.
+// while a Switch swaps out a policy that is still in flight, so implementations
+// must be safe for concurrent use.
 type Confirmer func(prompt, detail string) bool
 
 // Policy answers whether a tool call is allowed. Implementations must be

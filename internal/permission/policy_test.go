@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -161,16 +162,16 @@ func TestSwitchDelegatesAndSwaps(t *testing.T) {
 		t.Fatalf("initial policy not active: name=%q", sw.Name())
 	}
 
-	var asked int
+	var asked atomic.Int64
 	sw.Set(AlwaysAsk{Confirm: func(string, string) bool {
-		asked++
+		asked.Add(1)
 		return false
 	}})
 	if sw.Check(req("bash")) {
 		t.Error("AlwaysAsk denial not honored through Switch")
 	}
-	if asked != 1 || sw.Name() != "ask" {
-		t.Errorf("after swap: asked=%d name=%q", asked, sw.Name())
+	if asked.Load() != 1 || sw.Name() != "ask" {
+		t.Errorf("after swap: asked=%d name=%q", asked.Load(), sw.Name())
 	}
 
 	if sw.Current() == nil {
