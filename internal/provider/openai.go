@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,43 @@ func (p *OpenAIProvider) SetModel(name string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.model = name
+}
+
+// ListModels implements ModelLister against the OpenAI-compatible
+// GET /models endpoint. It goes through the SDK's low-level Get (rather than
+// Models.List) so we can decode mlx_vlm.server's extra "loaded" field, which
+// the SDK's Model type drops into untyped ExtraFields.
+func (p *OpenAIProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	// Bound the interactive /model call; the SDK's default client timeout and
+	// retries are too generous for a terminal command.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var payload struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Loaded bool   `json:"loaded"`
+		} `json:"data"`
+	}
+	if err := p.client.Get(ctx, "models", nil, &payload); err != nil {
+		return nil, err
+	}
+
+	out := make([]ModelInfo, 0, len(payload.Data))
+	for _, m := range payload.Data {
+		if m.ID == "" {
+			continue
+		}
+		out = append(out, ModelInfo{ID: m.ID, Loaded: m.Loaded})
+	}
+	// Loaded first, then case-insensitive by id, matching mlx_vlm's scan.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Loaded != out[j].Loaded {
+			return out[i].Loaded
+		}
+		return strings.ToLower(out[i].ID) < strings.ToLower(out[j].ID)
+	})
+	return out, nil
 }
 
 func (p *OpenAIProvider) TotalUsage() api.Usage {

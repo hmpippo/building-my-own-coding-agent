@@ -78,15 +78,15 @@ LLM_PROVIDER=openrouter go run .            # defaults to openrouter/free
 LLM_PROVIDER=openrouter LLM_MODEL=anthropic/claude-sonnet-4.5 go run .
 ```
 
-Local MLX via `mlx_lm.server` (the server exposes the OpenAI API on port 8080; no key needed):
+Local MLX via `mlx_lm.server` / `mlx_vlm.server` (the server exposes the OpenAI API on port 8080; no key needed):
 
 ```sh
-mlx_lm.server --model DreamFoundries/Qwen3.5-4B-8bit --port 8080
+mlx_vlm.server --model mlx-community/Qwen2.5-VL-3B-Instruct-4bit --port 8080
 # in another shell
 LLM_PROVIDER=mlx go run .
 ```
 
-`OPENROUTER_BASE_URL` and `MLX_BASE_URL` override the defaults (`https://openrouter.ai/api/v1` and `http://127.0.0.1:8080/v1`). The model must support tool calling or the agent loop has nothing to act with; small local models are fine for a look around, less so for long tool chains — `/compact sliding` keeps the context in check.
+`/model` with no arguments lists the models the server advertises from `/v1/models` (including which one is loaded), and `/model <id>` switches between them — `mlx_vlm.server` swaps the local model on the next request. `OPENROUTER_BASE_URL` and `MLX_BASE_URL` override the defaults (`https://openrouter.ai/api/v1` and `http://127.0.0.1:8080/v1`). The model must support tool calling or the agent loop has nothing to act with; small local models are fine for a look around, less so for long tool chains — `/compact sliding` keeps the context in check.
 
 Type `/help` to see commands. Try:
 
@@ -230,7 +230,8 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 |---|---|
 | `/help` | List all commands |
 | `/provider [anthropic\|openai\|openrouter\|mlx] [model]` | Show or swap the LLM provider |
-| `/model [name]` | Show current model or change it (provider-aware suggestions) |
+| `/model [name]` | Show current model or change it (lists live models from the server when available) |
+| `/permission [ask\|allow\|once\|allowlist tool,tool]` | Show or change the tool permission policy |
 | `/tokens` | Show cumulative input/output tokens and estimated cost |
 | `/debug [on\|off\|clear]` | Toggle the live debug panel (provider calls, tool dispatch, compaction) |
 | `/sessions` | Browse saved sessions and resume one |

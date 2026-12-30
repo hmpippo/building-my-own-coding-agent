@@ -3,7 +3,7 @@ package permission
 import "sync"
 
 // Switch holds the session's current policy so it can be swapped at runtime
-// (/permissions) while root and subagents share one handle. It is itself a
+// (/permission) while root and subagents share one handle. It is itself a
 // Policy, so the agent loop does not need to know the policy is swappable.
 type Switch struct {
 	mu    sync.RWMutex
@@ -19,7 +19,7 @@ func (s *Switch) Set(p Policy) {
 }
 
 // Current returns the active policy, for callers that need the concrete
-// type (e.g. /permissions listing AskOnce's remembered approvals).
+// type (e.g. /permission listing AskOnce's remembered approvals).
 func (s *Switch) Current() Policy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

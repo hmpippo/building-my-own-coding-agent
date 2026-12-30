@@ -205,3 +205,61 @@ func TestOpenAIStreamError(t *testing.T) {
 		t.Errorf("error response should be empty, got %+v", resp.Content)
 	}
 }
+func TestListModelsParsesAndSorts(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/models" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		auth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"object":"list","data":[
+			{"id":"org/vlm","object":"model","loaded":false},
+			{"id":"org/lm","object":"model","loaded":true},
+			{"id":"","object":"model"}
+		]}`)
+	}))
+	defer srv.Close()
+
+	p := NewOpenAICompatibleProvider("mlx", srv.URL, "", "m", "sys", 64)
+	models, err := p.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("got %d models, want 2: %+v", len(models), models)
+	}
+	if models[0].ID != "org/lm" || !models[0].Loaded {
+		t.Errorf("first model = %+v, want loaded org/lm", models[0])
+	}
+	if models[1].ID != "org/vlm" || models[1].Loaded {
+		t.Errorf("second model = %+v, want unloaded org/vlm", models[1])
+	}
+	if auth != "" {
+		t.Errorf("keyless mlx request sent Authorization %q", auth)
+	}
+
+	pKey := NewOpenAICompatibleProvider("openrouter", srv.URL, "secret", "m", "sys", 64)
+	if _, err := pKey.ListModels(context.Background()); err != nil {
+		t.Fatalf("ListModels with key: %v", err)
+	}
+	if auth != "Bearer secret" {
+		t.Errorf("Authorization = %q, want Bearer secret", auth)
+	}
+}
+
+func TestListModelsErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	if _, err := NewOpenAICompatibleProvider("mlx", srv.URL, "", "m", "sys", 64).ListModels(context.Background()); err == nil {
+		t.Error("non-2xx response should error")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := NewOpenAICompatibleProvider("mlx", srv.URL, "", "m", "sys", 64).ListModels(ctx); err == nil {
+		t.Error("canceled context should error")
+	}
+}

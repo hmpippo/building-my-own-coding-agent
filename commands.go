@@ -19,6 +19,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
@@ -36,10 +37,10 @@ func init() {
 	commands["h"] = command{description: "show available commands", run: cmdHelp}
 	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
-	commands["permissions"] = command{
+	commands["permission"] = command{
 		description: "show or change the tool permission policy",
-		usage:       "/permissions [ask|allow|once|allowlist tool,tool]",
-		run:         cmdPermissions,
+		usage:       "/permission [ask|allow|once|allowlist tool,tool]",
+		run:         cmdPermission,
 	}
 	commands["new"] = command{description: "start a new session (current one is saved)", run: cmdNew}
 	commands["sessions"] = command{description: "browse saved sessions and resume one", run: cmdSessions}
@@ -229,10 +230,32 @@ func cmdModel(args string, out io.Writer) {
 	kind := ProviderKind(rootAgent.Provider)
 	if args == "" {
 		fmt.Fprintf(out, "current: %s  %s\n", ui.Cyan(rootAgent.Provider.Model()), ui.Dimmed("("+kind+")"))
-		if models, ok := knownModels[kind]; ok {
-			fmt.Fprintln(out, ui.Dimmed("suggestions:"))
-			for _, m := range models {
-				fmt.Fprintf(out, "  %s\n", m)
+		listed := false
+		if lister, ok := rootAgent.Provider.(provider.ModelLister); ok {
+			models, err := lister.ListModels(context.Background())
+			if err != nil {
+				fmt.Fprintf(out, "%s %v\n", ui.Dimmed("model list unavailable:"), err)
+			} else if len(models) == 0 {
+				fmt.Fprintln(out, ui.Dimmed("available: (server returned no models)"))
+				listed = true
+			} else {
+				fmt.Fprintln(out, ui.Dimmed("available:"))
+				for _, m := range models {
+					suffix := ""
+					if m.Loaded {
+						suffix = "  " + ui.Dimmed("(loaded)")
+					}
+					fmt.Fprintf(out, "  %s%s\n", m.ID, suffix)
+				}
+				listed = true
+			}
+		}
+		if !listed {
+			if models, ok := knownModels[kind]; ok {
+				fmt.Fprintln(out, ui.Dimmed("suggestions:"))
+				for _, m := range models {
+					fmt.Fprintf(out, "  %s\n", m)
+				}
 			}
 		}
 		fmt.Fprintln(out, ui.Dimmed("(or pass any model id — validated on next call)"))
@@ -299,14 +322,14 @@ func apiKeyEnv(provider string) string {
 	}
 }
 
-func cmdPermissions(args string, out io.Writer) {
+func cmdPermission(args string, out io.Writer) {
 	if activePermissions == nil {
-		fmt.Fprintln(out, ui.Dimmed("permissions: no policy configured"))
+		fmt.Fprintln(out, ui.Dimmed("permission: no policy configured"))
 		return
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
-		showPermissions(out)
+		showPermission(out)
 		return
 	}
 	switch strings.ToLower(fields[0]) {
@@ -327,28 +350,28 @@ func cmdPermissions(args string, out io.Writer) {
 				continue
 			}
 			if _, ok := rootAgent.Tools.Get(n); !ok {
-				fmt.Fprintf(out, "permissions: unknown tool %q (try /tools)\n", n)
+				fmt.Fprintf(out, "permission: unknown tool %q (try /tools)\n", n)
 				return
 			}
 			seen[n] = true
 			names = append(names, n)
 		}
 		if len(names) == 0 {
-			fmt.Fprintln(out, ui.Dimmed("usage: /permissions allowlist <tool,tool,...>"))
+			fmt.Fprintln(out, ui.Dimmed("usage: /permission allowlist <tool,tool,...>"))
 			return
 		}
 		sort.Strings(names)
 		activePermissions.Set(permission.AllowList{Names: names, Confirm: permissionConfirm})
 	default:
-		fmt.Fprintf(out, "permissions: unknown policy %q\n", fields[0])
-		permissionsUsage(out)
+		fmt.Fprintf(out, "permission: unknown policy %q\n", fields[0])
+		permissionUsage(out)
 		return
 	}
-	fmt.Fprintf(out, "permissions: %s\n", ui.Cyan(activePermissions.Name()))
+	fmt.Fprintf(out, "permission: %s\n", ui.Cyan(activePermissions.Name()))
 }
 
-func showPermissions(out io.Writer) {
-	fmt.Fprintf(out, "permissions: %s\n", ui.Cyan(activePermissions.Name()))
+func showPermission(out io.Writer) {
+	fmt.Fprintf(out, "permission: %s\n", ui.Cyan(activePermissions.Name()))
 	switch cur := activePermissions.Current().(type) {
 	case *permission.AskOnce:
 		if approved := cur.Approved(); len(approved) > 0 {
@@ -357,11 +380,11 @@ func showPermissions(out io.Writer) {
 	case permission.AlwaysAllow:
 		fmt.Fprintln(out, ui.Dimmed("  tool calls run without asking"))
 	}
-	permissionsUsage(out)
+	permissionUsage(out)
 }
 
-func permissionsUsage(out io.Writer) {
-	fmt.Fprintln(out, ui.Dimmed("usage: /permissions [ask|allow|once|allowlist tool,tool]"))
+func permissionUsage(out io.Writer) {
+	fmt.Fprintln(out, ui.Dimmed("usage: /permission [ask|allow|once|allowlist tool,tool]"))
 }
 
 // cmdNew ends the current session and rotates to a fresh one. Everything is

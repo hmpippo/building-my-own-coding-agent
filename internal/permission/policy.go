@@ -22,6 +22,6 @@ type Confirmer func(prompt, detail string) bool
 // Policy answers whether a tool call is allowed. Implementations must be
 // safe for concurrent use if they keep state.
 type Policy interface {
-	Name() string           // short label for the status line and /permissions
+	Name() string           // short label for the status line and /permission
 	Check(req Request) bool // true = execute, false = deny
 }

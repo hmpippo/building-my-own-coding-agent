@@ -29,3 +29,17 @@ type Provider interface {
 type StreamingProvider interface {
 	Stream(ctx context.Context, messages []api.Message, tools []api.ToolDef, onText func(delta string)) (api.Response, error)
 }
+
+// ModelInfo is one entry from a provider's /models endpoint. Loaded is
+// optional (mlx_vlm.server reports which model is resident in memory).
+type ModelInfo struct {
+	ID     string
+	Loaded bool
+}
+
+// ModelLister is the optional half of a Provider that can enumerate the
+// models its backend serves. Like StreamingProvider it is separate so
+// providers without a model list don't have to fake one.
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+}

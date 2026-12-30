@@ -50,7 +50,7 @@ func (p *AskOnce) Check(req Request) bool {
 }
 
 // Approved returns the tool names remembered as approved, sorted. Used by
-// /permissions to show what the session has already trusted.
+// /permission to show what the session has already trusted.
 func (p *AskOnce) Approved() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()

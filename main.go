@@ -98,7 +98,7 @@ var activeSysPrompt string
 var activeProgram *tea.Program
 
 // activePermissions is the session's switchable permission policy. Root and
-// subagents share this pointer, so /permissions changes what every agent
+// subagents share this pointer, so /permission changes what every agent
 // asks in the session. permissionConfirm is the UI half: policies that need a
 // human call it to show the approval modal.
 var (
@@ -581,7 +581,7 @@ func main() {
 		return <-reply
 	}
 	// Default policy: ask before every tool call (parity with the old
-	// Confirm behavior). /permissions swaps the inner policy at runtime.
+	// Confirm behavior). /permission swaps the inner policy at runtime.
 	activePermissions = permission.NewSwitch(permission.AlwaysAsk{Confirm: permissionConfirm})
 	rootAgent.Policy = activePermissions
 	// Registered here, not before rootAgent exists: subagents hold the
