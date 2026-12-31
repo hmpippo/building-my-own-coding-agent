@@ -43,3 +43,21 @@ type ModelInfo struct {
 type ModelLister interface {
 	ListModels(ctx context.Context) ([]ModelInfo, error)
 }
+
+// ImageInput is one image passed to a vision-capable backend. Images live
+// only inside these one-shot calls — they never enter api.Message, history,
+// sessions, or compaction.
+type ImageInput struct {
+	Data      []byte
+	MediaType string
+}
+
+// ImageDescriber is the optional half of a Provider that can inspect an
+// image with a single self-contained prompt. The inspect_image tool uses it
+// to turn pixels into cached text that the main model can read on any turn.
+type ImageDescriber interface {
+	DescribeImage(ctx context.Context, img ImageInput, prompt string) (string, error)
+	// VisionModel identifies the model for the extraction cache key, so
+	// switching vision backends re-extracts instead of serving stale text.
+	VisionModel() string
+}

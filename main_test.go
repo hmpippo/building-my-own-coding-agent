@@ -192,6 +192,17 @@ func TestParseStartupFlags(t *testing.T) {
 			want: startupConfig{provider: "mlx", providerExplicit: true, tokenBudget: defaultTokenBudget},
 		},
 		{
+			name: "vision env and flags",
+			args: []string{"--vision-provider", "openai", "--vision-model", "gpt-4o"},
+			env:  map[string]string{"HARNESS_VISION_PROVIDER": "mlx", "HARNESS_VISION_MODEL": "vl"},
+			want: startupConfig{provider: "anthropic", visionProvider: "openai", visionModel: "gpt-4o", tokenBudget: defaultTokenBudget},
+		},
+		{
+			name: "vision env only",
+			env:  map[string]string{"HARNESS_VISION_PROVIDER": "mlx", "HARNESS_VISION_MODEL": "vl"},
+			want: startupConfig{provider: "anthropic", visionProvider: "mlx", visionModel: "vl", tokenBudget: defaultTokenBudget},
+		},
+		{
 			name:    "non-positive token budget is rejected",
 			env:     map[string]string{"HARNESS_TOKEN_BUDGET": "0"},
 			wantErr: true,

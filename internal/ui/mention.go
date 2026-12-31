@@ -90,6 +90,17 @@ func expandMentions(text string) string {
 	return mention.Expand(text, refs, base)
 }
 
+// rewritePastedImages turns a drag-and-drop paste of image path(s) into the
+// same @path markers the picker inserts. Non-image pastes pass through
+// unchanged.
+func rewritePastedImages(pasted string) string {
+	base, _ := os.Getwd()
+	if out, ok := mention.NormalizePastedImagePaths(pasted, base); ok {
+		return out
+	}
+	return pasted
+}
+
 func (m *harness) closeMention() {
 	m.mentionOpen = false
 	m.mentionStart = 0
@@ -215,10 +226,12 @@ func (m *harness) acceptMention(e mention.Entry) {
 	if end > len(runes) {
 		end = len(runes)
 	}
-	token := "@" + e.Path
+	refPath := e.Path
 	if e.IsDir {
-		token += "/"
-	} else {
+		refPath += "/"
+	}
+	token := mention.FormatRef(refPath)
+	if !e.IsDir {
 		token += " "
 	}
 	insert := []rune(token)

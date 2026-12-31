@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -205,6 +206,59 @@ func TestOpenAIStreamError(t *testing.T) {
 		t.Errorf("error response should be empty, got %+v", resp.Content)
 	}
 }
+func TestOpenAIDescribeImage(t *testing.T) {
+	img := []byte{0xff, 0xd8, 0xff, 1, 2, 3}
+	prompt := "what does this chart say?"
+	var got struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"x","object":"chat.completion","created":0,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"sales are up"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`)
+	}))
+	defer srv.Close()
+
+	p := NewOpenAICompatibleProvider("openai", srv.URL, "k", "gpt-4o", "", 128)
+	text, err := p.DescribeImage(context.Background(), ImageInput{Data: img, MediaType: "image/jpeg"}, prompt)
+	if err != nil {
+		t.Fatalf("DescribeImage: %v", err)
+	}
+	if text != "sales are up" {
+		t.Errorf("text = %q", text)
+	}
+	if len(got.Messages) != 1 || got.Messages[0].Role != "user" || len(got.Messages[0].Content) != 2 {
+		t.Fatalf("unexpected messages: %+v", got.Messages)
+	}
+	imgPart := got.Messages[0].Content[0]
+	wantURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(img)
+	if imgPart.Type != "image_url" || imgPart.ImageURL.URL != wantURL {
+		t.Errorf("image part = %+v, want url %q", imgPart, wantURL)
+	}
+	if txt := got.Messages[0].Content[1]; txt.Type != "text" || txt.Text != prompt {
+		t.Errorf("text part = %+v", txt)
+	}
+	if p.VisionModel() != "gpt-4o" {
+		t.Errorf("VisionModel = %q", p.VisionModel())
+	}
+	if u := p.TotalUsage(); u.InputTokens != 5 || u.OutputTokens != 2 {
+		t.Errorf("usage = %+v, want in=5 out=2", u)
+	}
+}
+
 func TestListModelsParsesAndSorts(t *testing.T) {
 	var auth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

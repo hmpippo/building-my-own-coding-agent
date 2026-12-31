@@ -72,6 +72,9 @@ details. A few rules that span tools:
 - ` + "`write_file`" + ` changes are shown to the user as a diff and need approval. If a tool
   call is denied or returns an error, read the result and adjust — don't retry the
   same call blindly.
+- To view an image file (screenshot, diagram, photo), call ` + "`inspect_image`" + ` with its
+  path — for @-mentioned files, dropped/pasted paths, and image paths written in
+  prose alike — instead of ` + "`read_file`" + `.
 - Use ` + "`remember`" + ` only for durable facts (conventions, preferences, decisions); check
   the "Recent sessions" block below before calling ` + "`recall`" + `.`
 
@@ -137,6 +140,11 @@ type startupConfig struct {
 	debug            bool
 	providerExplicit bool // --provider was passed; typos should be fatal
 	tokenBudget      int  // estimated-token budget for automatic compaction
+
+	// Vision backend for inspect_image. Empty means "follow the active main
+	// provider"; setting either field pins a separate vision model.
+	visionProvider string
+	visionModel    string
 }
 
 // startupUsage is printed for -h and for flag parse errors. Deliberately
@@ -147,12 +155,16 @@ const startupUsage = `usage: go run . [--provider NAME] [--model NAME] [--debug]
   --provider NAME  LLM backend: anthropic, openai, openrouter, mlx
                    (overrides $LLM_PROVIDER)
   --model NAME     model id for that backend (overrides $LLM_MODEL)
+  --vision-provider NAME  backend used by inspect_image (overrides $HARNESS_VISION_PROVIDER)
+  --vision-model NAME     vision model id (overrides $HARNESS_VISION_MODEL)
   --debug          start with the debug event panel enabled
                    (same as HARNESS_DEBUG=1)
 
 Environment:
   HARNESS_TOKEN_BUDGET=N  compact history above this estimated token count
                            (default 100000)
+  HARNESS_VISION_PROVIDER / HARNESS_VISION_MODEL  vision backend for images
+                           (default: follow the active provider)
 `
 
 // parseStartupFlags resolves flags + environment into a startupConfig.
@@ -163,6 +175,8 @@ func parseStartupFlags(args []string, getenv func(string) string) (startupConfig
 	fs.SetOutput(io.Discard) // main prints startupUsage itself
 	providerName := fs.String("provider", "", "LLM backend")
 	model := fs.String("model", "", "model id")
+	visionProvider := fs.String("vision-provider", "", "backend for inspect_image")
+	visionModel := fs.String("vision-model", "", "vision model id")
 	debugOn := fs.Bool("debug", false, "enable the debug panel")
 	if err := fs.Parse(args); err != nil {
 		return startupConfig{}, err
@@ -172,9 +186,11 @@ func parseStartupFlags(args []string, getenv func(string) string) (startupConfig
 	}
 
 	cfg := startupConfig{
-		provider: getenv("LLM_PROVIDER"),
-		model:    getenv("LLM_MODEL"),
-		debug:    isTruthy(getenv("HARNESS_DEBUG")),
+		provider:       getenv("LLM_PROVIDER"),
+		model:          getenv("LLM_MODEL"),
+		debug:          isTruthy(getenv("HARNESS_DEBUG")),
+		visionProvider: getenv("HARNESS_VISION_PROVIDER"),
+		visionModel:    getenv("HARNESS_VISION_MODEL"),
 	}
 	if cfg.provider == "" {
 		cfg.provider = "anthropic"
@@ -185,6 +201,12 @@ func parseStartupFlags(args []string, getenv func(string) string) (startupConfig
 	}
 	if *model != "" {
 		cfg.model = *model
+	}
+	if *visionProvider != "" {
+		cfg.visionProvider = *visionProvider
+	}
+	if *visionModel != "" {
+		cfg.visionModel = *visionModel
 	}
 	if *debugOn {
 		cfg.debug = true
@@ -387,6 +409,10 @@ func main() {
 	llm, err := newProvider(cfg, activeSysPrompt)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provider: %v\n", err)
+		os.Exit(2)
+	}
+	if err := setupVision(cfg, llm); err != nil {
+		fmt.Fprintf(os.Stderr, "vision: %v\n", err)
 		os.Exit(2)
 	}
 
@@ -800,6 +826,49 @@ func resumeSession(id string) (ui.SessionSwitch, error) {
 	return sw, nil
 }
 
+// visionFixed is true when an explicit vision backend (flag or env) pins
+// inspect_image; otherwise the describer follows the active main provider.
+var visionFixed bool
+
+func imageDescriberFor(p provider.Provider) provider.ImageDescriber {
+	d, _ := p.(provider.ImageDescriber)
+	return d
+}
+
+// setupVision wires DefaultImageDescriber from startup config. An explicit
+// vision provider/model gets its own provider instance; otherwise the active
+// main provider is used when it supports images.
+func setupVision(cfg startupConfig, active provider.Provider) error {
+	if cfg.visionProvider == "" && cfg.visionModel == "" {
+		visionFixed = false
+		tool.DefaultImageDescriber = imageDescriberFor(active)
+		return nil
+	}
+	name := cfg.visionProvider
+	if name == "" {
+		name = ProviderKind(active)
+	}
+	d, err := newImageDescriber(name, cfg.visionModel)
+	if err != nil {
+		return err
+	}
+	visionFixed = true
+	tool.DefaultImageDescriber = d
+	return nil
+}
+
+func newImageDescriber(name, model string) (provider.ImageDescriber, error) {
+	p, err := newProviderByName(name, model, "")
+	if err != nil {
+		return nil, err
+	}
+	d, ok := p.(provider.ImageDescriber)
+	if !ok {
+		return nil, fmt.Errorf("provider %q does not support image inspection", name)
+	}
+	return d, nil
+}
+
 // switchProvider replaces the root agent's provider mid-session and
 // re-registers subagents so they use the new one. Conversation history is
 // kept — it's translated by the new provider on the next Send. Session usage
@@ -810,6 +879,9 @@ func switchProvider(name, model string) error {
 		return err
 	}
 	rootAgent.Provider = p
+	if !visionFixed {
+		tool.DefaultImageDescriber = imageDescriberFor(p)
+	}
 	registerSubagents(p)
 	return nil
 }

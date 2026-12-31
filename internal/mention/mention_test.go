@@ -1,6 +1,7 @@
 package mention
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,5 +170,120 @@ func TestExpand(t *testing.T) {
 	}
 	if same := Expand(text, nil, root); same != text {
 		t.Fatalf("Expand with no refs changed text: %q", same)
+	}
+}
+
+func TestTokenAtQuoted(t *testing.T) {
+	text := `see @"my pic.png" now`
+	start, query, ok := TokenAt(text, strings.Index(text, "pic"))
+	if !ok || start != 4 || query != "my " {
+		t.Fatalf("TokenAt mid quote = (%d, %q, %v), want (4, %q, true)", start, query, ok, "my ")
+	}
+	end := strings.Index(text, `" now`) + 1 // cursor right after the closing quote
+	start, query, ok = TokenAt(text, end)
+	if !ok || start != 4 || query != "my pic.png" {
+		t.Fatalf("TokenAt end quote = (%d, %q, %v), want (4, %q, true)", start, query, ok, "my pic.png")
+	}
+	if _, _, ok := TokenAt(text, end+1); ok {
+		t.Fatal("TokenAt in trailing space should not match")
+	}
+}
+
+func TestParseQuotedAndEscaped(t *testing.T) {
+	text := `look @"my pic.png" and @my\ other.png plus @README.md`
+	got := Parse(text)
+	want := []string{"my pic.png", "my other.png", "README.md"}
+	if len(got) != len(want) {
+		t.Fatalf("Parse = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Parse[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestFormatRefRoundTrip(t *testing.T) {
+	for _, p := range []string{"shot.png", "dir with space/shot.png", `weird"name.png`} {
+		ref := FormatRef(p)
+		if strings.Contains(p, " ") && !strings.HasPrefix(ref, `@"`) {
+			t.Fatalf("FormatRef(%q) = %q, want quoted", p, ref)
+		}
+		got := Parse("see " + ref)
+		if len(got) != 1 || got[0] != p {
+			t.Fatalf("Parse(FormatRef(%q)) = %v, want [%q]", p, got, p)
+		}
+	}
+}
+
+func TestExpandImageAnnotation(t *testing.T) {
+	root := fixtureTree(t)
+	writeFile(t, filepath.Join(root, "shot.png"))
+	writeFile(t, filepath.Join(root, "dir with space", "pic.jpg"))
+	got := Expand("look", []string{"shot.png", "dir with space/pic.jpg"}, root)
+	if !strings.Contains(got, `- shot.png (image; call inspect_image with path "shot.png")`) {
+		t.Fatalf("Expand missing image annotation:\n%s", got)
+	}
+	if !strings.Contains(got, `- dir with space/pic.jpg (image; call inspect_image with path "dir with space/pic.jpg")`) {
+		t.Fatalf("Expand missing spaced image annotation:\n%s", got)
+	}
+
+	// Absolute image paths work too.
+	abs := filepath.Join(root, "shot.png")
+	got = Expand("look", []string{abs}, root)
+	if !strings.Contains(got, `- `+filepath.ToSlash(abs)+` (image; call inspect_image with path "`+filepath.ToSlash(abs)+`")`) {
+		t.Fatalf("Expand absolute image path:\n%s", got)
+	}
+}
+
+func TestCleanRef(t *testing.T) {
+	cases := map[string]string{
+		"shot.png":            "shot.png",
+		"@shot.png":           "shot.png",
+		"  @shot.png  ":       "shot.png",
+		`@"my shot.png"`:      "my shot.png",
+		`@my\ shot.png`:       "my shot.png",
+		`"my shot.png"`:       "my shot.png",
+		`@dir\ with\ x/a.png`: "dir with x/a.png",
+	}
+	for in, want := range cases {
+		if got := CleanRef(in); got != want {
+			t.Errorf("CleanRef(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNormalizePastedImagePaths(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "shot.png"))
+	writeFile(t, filepath.Join(root, "other.jpg"))
+	writeFile(t, filepath.Join(root, "dir with space", "pic.png"))
+	writeFile(t, filepath.Join(root, "notes.txt"))
+	abs := filepath.Join(root, "shot.png")
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{"absolute path", abs, FormatRef(filepath.ToSlash(abs)) + " ", true},
+		{"already quoted", `"dir with space/pic.png"`, FormatRef("dir with space/pic.png") + " ", true},
+		{"backslash escaped", `dir\ with\ space/pic.png`, FormatRef("dir with space/pic.png") + " ", true},
+		{"already mention", "@shot.png", "@shot.png ", true},
+		{"file uri", (&url.URL{Scheme: "file", Path: abs}).String(), FormatRef(filepath.ToSlash(abs)) + " ", true},
+		{"multiple lines", "shot.png\nother.jpg\n", "@shot.png @other.jpg ", true},
+		{"prose untouched", "look at shot.png", "", false},
+		{"non-image untouched", "notes.txt", "", false},
+		{"missing image untouched", "missing.png", "", false},
+		{"empty", "  \n", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := NormalizePastedImagePaths(tc.in, root)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("NormalizePastedImagePaths(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+			}
+		})
 	}
 }

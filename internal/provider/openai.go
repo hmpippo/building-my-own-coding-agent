@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -259,6 +261,62 @@ func (p *OpenAIProvider) Stream(ctx context.Context, messages []api.Message, too
 		kind, elapsed, out.Usage.InputTokens, out.Usage.OutputTokens, out.Usage.CacheReadTokens, out.StopReason)
 	debug.Recordpc(reqID, "provider", debug.LevelInfo, respSummary, marshalResponsePayload(out, elapsed))
 	return out, nil
+}
+
+// DescribeImage implements provider.ImageDescriber against the Chat
+// Completions endpoint with a single user message carrying a data-URI image
+// part and the prompt. This works for OpenAI and OpenAI-compatible vision
+// servers (OpenRouter, mlx_vlm.server, vLLM, …).
+func (p *OpenAIProvider) DescribeImage(ctx context.Context, img ImageInput, prompt string) (string, error) {
+	p.mu.Lock()
+	model := p.model
+	kind := p.kind
+	p.mu.Unlock()
+
+	reqID := debug.Recordp("provider", debug.LevelInfo,
+		fmt.Sprintf("→ %s.DescribeImage model=%s type=%s bytes=%d", kind, model, img.MediaType, len(img.Data)),
+		prompt)
+	start := time.Now()
+	dataURL := "data:" + img.MediaType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+	params := openai.ChatCompletionNewParams{
+		Model: shared.ChatModel(model),
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
+			openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: dataURL}),
+			openai.TextContentPart(prompt),
+		})},
+	}
+	if kind == "openai" {
+		params.MaxCompletionTokens = param.NewOpt(p.maxTokens)
+	} else {
+		params.MaxTokens = param.NewOpt(p.maxTokens)
+	}
+	resp, err := p.client.Chat.Completions.New(ctx, params)
+	elapsed := time.Since(start).Round(time.Millisecond)
+	if err != nil {
+		debug.Recordfc(reqID, "provider", debug.LevelError, "← %s.DescribeImage error (%v): %v", kind, elapsed, err)
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", errors.New("vision model returned no choices")
+	}
+	text := strings.TrimSpace(resp.Choices[0].Message.Content)
+	usage := usageFromCompletion(resp.Usage)
+	p.mu.Lock()
+	p.total = p.total.Add(usage)
+	p.mu.Unlock()
+	debug.Recordfc(reqID, "provider", debug.LevelInfo,
+		"← %s.DescribeImage (%v in=%d out=%d, %d chars)", kind, elapsed, usage.InputTokens, usage.OutputTokens, len(text))
+	if text == "" {
+		return "", errors.New("vision model returned no text")
+	}
+	return text, nil
+}
+
+// VisionModel returns the current model id for cache-keying extraction.
+func (p *OpenAIProvider) VisionModel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.model
 }
 
 type streamedToolCall struct {

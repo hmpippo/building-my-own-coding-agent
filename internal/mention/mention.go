@@ -9,11 +9,13 @@ package mention
 
 import (
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // maxIndexEntries bounds a single walk so pointing the picker at a huge
@@ -87,38 +89,245 @@ func Build(root string, includeHidden bool) *Index {
 	return idx
 }
 
-// TokenAt inspects the whitespace-delimited token ending at the cursor and
-// reports whether it is an @-mention. cursor is a rune offset into text;
-// start is the rune offset of the '@'. Only an '@' at the start of the
-// input or after whitespace triggers, so emails and mid-word '@' don't.
+// mentionToken is one whitespace-delimited token, with rune offsets into
+// the original text. Double-quoted spans and backslash escapes keep spaces
+// inside a token so @"Screenshot 2026.png" parses as one reference.
+type mentionToken struct {
+	start, end int
+	raw        string
+}
+
+func scanMentionTokens(runes []rune) []mentionToken {
+	var out []mentionToken
+	i := 0
+	for i < len(runes) {
+		for i < len(runes) && unicode.IsSpace(runes[i]) {
+			i++
+		}
+		if i >= len(runes) {
+			break
+		}
+		start := i
+		inQuote := false
+		for i < len(runes) {
+			r := runes[i]
+			if r == '\\' && i+1 < len(runes) {
+				i += 2
+				continue
+			}
+			if r == '"' {
+				inQuote = !inQuote
+				i++
+				continue
+			}
+			if !inQuote && unicode.IsSpace(r) {
+				break
+			}
+			i++
+		}
+		out = append(out, mentionToken{start: start, end: i, raw: string(runes[start:i])})
+	}
+	return out
+}
+
+// unquoteMention strips double quotes and resolves backslash escapes for
+// quotes, backslashes, and whitespace. Other backslashes (Windows paths) are
+// left intact.
+func unquoteMention(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '\\' && i+size < len(s) {
+			next, nsize := utf8.DecodeRuneInString(s[i+size:])
+			if next == '"' || next == '\\' || unicode.IsSpace(next) {
+				b.WriteRune(next)
+				i += size + nsize
+				continue
+			}
+		}
+		if r == '"' {
+			i += size
+			continue
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
+}
+
+// TokenAt inspects the token containing the cursor and reports whether it
+// is an @-mention. cursor is a rune offset into text; start is the rune
+// offset of the '@'; query is the text typed after the '@' up to the cursor,
+// with any quoting removed. Only an '@' at the start of a token triggers, so
+// emails and mid-word '@' don't.
 func TokenAt(text string, cursor int) (start int, query string, ok bool) {
 	runes := []rune(text)
 	if cursor < 0 || cursor > len(runes) {
 		return 0, "", false
 	}
-	i := cursor
-	for i > 0 && !unicode.IsSpace(runes[i-1]) {
-		i--
+	for _, tok := range scanMentionTokens(runes) {
+		if tok.start >= cursor {
+			break
+		}
+		if cursor > tok.end {
+			continue
+		}
+		if tok.raw[0] != '@' {
+			return 0, "", false
+		}
+		prefix := string(runes[tok.start:cursor])
+		return tok.start, unquoteMention(prefix[1:]), true
 	}
-	if i >= cursor || runes[i] != '@' {
-		return 0, "", false
-	}
-	if i > 0 && !unicode.IsSpace(runes[i-1]) {
-		return 0, "", false
-	}
-	return i, string(runes[i+1 : cursor]), true
+	return 0, "", false
+}
+
+// CleanRef turns a path reference as it may appear in a tool call or a
+// mention token into a plain filesystem path: whitespace trimmed, a leading
+// '@' removed, and quotes/escapes resolved. Tools use it so a model copying
+// an @-mention argument verbatim still resolves the intended file.
+func CleanRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "@")
+	return unquoteMention(s)
 }
 
 // Parse extracts @path tokens from submitted text, in order, without the
-// leading '@'. Tokens are whitespace-delimited and must start with '@'.
+// leading '@' or surrounding quotes. Tokens must start with '@'.
 func Parse(text string) []string {
 	var refs []string
-	for _, tok := range strings.Fields(text) {
-		if len(tok) > 1 && tok[0] == '@' {
-			refs = append(refs, tok[1:])
+	for _, tok := range scanMentionTokens([]rune(text)) {
+		if len(tok.raw) > 1 && tok.raw[0] == '@' {
+			if ref := unquoteMention(tok.raw[1:]); ref != "" {
+				refs = append(refs, ref)
+			}
 		}
 	}
 	return refs
+}
+
+// FormatRef turns a path into an @-mention token, quoting it when the path
+// contains whitespace or a double quote so it survives Parse.
+func FormatRef(path string) string {
+	if strings.IndexFunc(path, unicode.IsSpace) >= 0 || strings.Contains(path, `"`) {
+		escaped := strings.ReplaceAll(path, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		return `@"` + escaped + `"`
+	}
+	return "@" + path
+}
+
+// IsImagePath reports whether the extension looks like an image. It is only
+// a hint for annotations and paste handling; inspect_image verifies the
+// actual bytes.
+func IsImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	}
+	return false
+}
+
+// NormalizePastedImagePaths rewrites a paste that consists entirely of
+// existing image paths into @-mention tokens. Terminals deliver drag-and-drop
+// as pasted text, varying between raw paths, quoted paths, backslash-escaped
+// spaces, and file:// URIs. If anything in the paste is not an existing image
+// file, the paste is left alone so pasted code or prose is never rewritten.
+func NormalizePastedImagePaths(pasted, baseDir string) (string, bool) {
+	trimmed := strings.TrimSpace(pasted)
+	if trimmed == "" {
+		return "", false
+	}
+	// Most drops are a single path, possibly with unescaped spaces.
+	if ref, ok := pastedImageRef(trimmed, baseDir); ok {
+		return ref + " ", true
+	}
+	words := splitPathWords(trimmed)
+	if len(words) == 0 {
+		return "", false
+	}
+	refs := make([]string, 0, len(words))
+	for _, w := range words {
+		ref, ok := pastedImageRef(w, baseDir)
+		if !ok {
+			return "", false
+		}
+		refs = append(refs, ref)
+	}
+	return strings.Join(refs, " ") + " ", true
+}
+
+func pastedImageRef(raw, baseDir string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "@")
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		s = s[1 : len(s)-1]
+	}
+	s = unquoteMention(s)
+	if strings.HasPrefix(s, "file://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Scheme != "file" {
+			return "", false
+		}
+		s = u.Path
+	}
+	if strings.HasPrefix(s, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			s = filepath.Join(home, s[2:])
+		}
+	}
+	if s == "" || !IsImagePath(s) {
+		return "", false
+	}
+	disk := filepath.FromSlash(s)
+	if !filepath.IsAbs(disk) {
+		disk = filepath.Join(baseDir, disk)
+	}
+	info, err := os.Stat(disk)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return FormatRef(filepath.ToSlash(s)), true
+}
+
+// splitPathWords splits shell-style quoted/escaped path lists (as terminals
+// paste on multi-file drag-and-drop) into unquoted words.
+func splitPathWords(s string) []string {
+	var (
+		words              []string
+		b                  strings.Builder
+		inSingle, inDouble bool
+		escaped, has       bool
+	)
+	flush := func() {
+		if has {
+			words = append(words, b.String())
+			b.Reset()
+			has = false
+		}
+	}
+	for _, r := range s {
+		if escaped {
+			b.WriteRune(r)
+			has = true
+			escaped = false
+			continue
+		}
+		switch {
+		case r == '\\' && !inSingle:
+			escaped, has = true, true
+		case r == '"' && !inSingle:
+			inDouble, has = !inDouble, true
+		case r == '\'' && !inDouble:
+			inSingle, has = !inSingle, true
+		case !inSingle && !inDouble && unicode.IsSpace(r):
+			flush()
+		default:
+			b.WriteRune(r)
+			has = true
+		}
+	}
+	flush()
+	return words
 }
 
 // cleanQuery normalizes a typed query for matching and stat lookups.
@@ -276,7 +485,10 @@ func Expand(text string, refs []string, baseDir string) string {
 		seen[ref] = true
 		display := filepath.ToSlash(ref)
 		trimmed := strings.TrimSuffix(display, "/")
-		abs := filepath.Join(baseDir, filepath.FromSlash(trimmed))
+		abs := filepath.FromSlash(trimmed)
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(baseDir, abs)
+		}
 		info, err := os.Stat(abs)
 		switch {
 		case err == nil && info.IsDir():
@@ -284,6 +496,8 @@ func Expand(text string, refs []string, baseDir string) string {
 				display += "/"
 			}
 			lines = append(lines, "- "+display+" (directory; list with the bash tool if needed)")
+		case err == nil && IsImagePath(trimmed):
+			lines = append(lines, "- "+display+` (image; call inspect_image with path "`+display+`")`)
 		case err == nil:
 			lines = append(lines, "- "+display+" (file)")
 		default:

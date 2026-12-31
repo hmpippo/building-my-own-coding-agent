@@ -823,6 +823,9 @@ func renderSubmittedPrompt(text string, width int) string {
 }
 
 func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Paste && msg.Type == tea.KeyRunes {
+		msg.Runes = []rune(rewritePastedImages(string(msg.Runes)))
+	}
 	switch msg.Type {
 	case tea.KeyEnter:
 		// alt-enter is the newline fallback; let it fall through to the

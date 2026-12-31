@@ -142,6 +142,46 @@ func TestMentionEscClosesPicker(t *testing.T) {
 	}
 }
 
+func TestMentionAcceptsSpacedImageAndAnnotates(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "my shot.png"))
+	t.Chdir(root)
+
+	m := newTestHarness()
+	m = typeRunes(t, m, "@my")
+	if !m.mentionOpen {
+		t.Fatal("picker did not open")
+	}
+	m = sendKey(t, m, key(tea.KeyTab))
+	if got, want := m.input.Value(), `@"my shot.png" `; got != want {
+		t.Fatalf("input = %q, want %q", got, want)
+	}
+	expanded := expandMentions(m.input.Value())
+	if !strings.Contains(expanded, `- my shot.png (image; call inspect_image with path "my shot.png")`) {
+		t.Fatalf("expanded marker missing image annotation:\n%s", expanded)
+	}
+}
+
+func TestPasteImagePathBecomesMention(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "my shot.png"))
+	t.Chdir(root)
+
+	m := newTestHarness()
+	abs := filepath.Join(root, "my shot.png")
+	m = sendKey(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(abs), Paste: true})
+	if got, want := m.input.Value(), mention.FormatRef(filepath.ToSlash(abs))+" "; got != want {
+		t.Fatalf("pasted input = %q, want %q", got, want)
+	}
+
+	// Non-image pastes stay verbatim.
+	m = newTestHarness()
+	m = sendKey(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("just some code()"), Paste: true})
+	if got := m.input.Value(); got != "just some code()" {
+		t.Fatalf("non-image paste = %q, want unchanged", got)
+	}
+}
+
 func TestMentionSubmitExpandsAndEchoesRaw(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "README.md"))

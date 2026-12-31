@@ -91,6 +91,27 @@ LLM_PROVIDER=mlx go run .
 
 `/model` with no arguments lists the models the server advertises from `/v1/models` (including which one is loaded), and `/model <id>` switches between them — `mlx_vlm.server` swaps the local model on the next request. `OPENROUTER_BASE_URL` and `MLX_BASE_URL` override the defaults (`https://openrouter.ai/api/v1` and `http://127.0.0.1:8080/v1`). The model must support tool calling or the agent loop has nothing to act with; small local models are fine for a look around, less so for long tool chains — `/compact sliding` keeps the context in check.
 
+### Images
+
+Images are referenced by path and turned into text by the `inspect_image` tool:
+
+- **@ mention** — pick an image in the `@` picker; the marker is annotated with the plain path and an `inspect_image` call hint. The tool also strips a leading `@` if the model passes the mention verbatim.
+- **Drag and drop** — terminals paste dropped files as a path (quoted, escaped, or `file://`). A paste consisting entirely of existing image paths is rewritten into the same `@path` marker.
+- **Typed paths** — write an image path in prose; the model calls `inspect_image` on it.
+
+`inspect_image` sends only the image and a fixed extraction prompt to a vision-capable model, asking for an overview, verbatim OCR/text, layout/code details, and uncertainty. The text lands as a normal tool result, so history, sessions, transcripts, and compaction stay text-only and work with text-only main models. Extractions are cached by file content under `.harness/image-cache/`; repeat calls and re-reads after compaction are instant. Pass `question` to ask about a specific detail not covered by the first extraction (cached separately).
+
+By default the vision backend follows the active provider. Pin a separate one with flags or env:
+
+```sh
+# use a local vision model for images while coding on any provider
+go run . --vision-provider mlx --vision-model mlx-community/Qwen2.5-VL-3B-Instruct-4bit
+# or
+HARNESS_VISION_PROVIDER=openai HARNESS_VISION_MODEL=gpt-4o go run .
+```
+
+Images larger than 1568px on the long edge or 4 MiB are downscaled and re-encoded as JPEG before sending. PNG, JPEG, GIF, and WebP are accepted.
+
 Type `/help` to see commands. Try:
 
 - `list the files here`

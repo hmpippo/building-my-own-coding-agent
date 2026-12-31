@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -159,6 +162,63 @@ func (p *AnthropicProvider) Stream(ctx context.Context, messages []api.Message, 
 		out.Usage.CacheCreationTokens, out.Usage.CacheReadTokens, out.StopReason)
 	debug.Recordpc(reqID, "provider", debug.LevelInfo, respSummary, marshalResponsePayload(out, elapsed))
 	return out, nil
+}
+
+// DescribeImage implements provider.ImageDescriber with a one-shot Messages
+// call containing just the image and prompt. It is deliberately separate from
+// the conversation path: no system prompt, history, or tools go to the vision
+// call, which keeps the extraction cacheable by image content alone.
+func (p *AnthropicProvider) DescribeImage(ctx context.Context, img ImageInput, prompt string) (string, error) {
+	p.mu.Lock()
+	model := p.model
+	p.mu.Unlock()
+
+	reqID := debug.Recordp("provider", debug.LevelInfo,
+		fmt.Sprintf("→ anthropic.DescribeImage model=%s type=%s bytes=%d", model, img.MediaType, len(img.Data)),
+		prompt)
+	start := time.Now()
+	msg, err := p.client.Messages.New(ctx, anthropic.MessageNewParams{
+		Model:     model,
+		MaxTokens: p.maxTokens,
+		Messages: []anthropic.MessageParam{anthropic.NewUserMessage(
+			anthropic.NewImageBlockBase64(img.MediaType, base64.StdEncoding.EncodeToString(img.Data)),
+			anthropic.NewTextBlock(prompt),
+		)},
+	})
+	elapsed := time.Since(start).Round(time.Millisecond)
+	if err != nil {
+		debug.Recordfc(reqID, "provider", debug.LevelError, "← anthropic.DescribeImage error (%v): %v", elapsed, err)
+		return "", err
+	}
+
+	var text strings.Builder
+	for _, block := range msg.Content {
+		if v, ok := block.AsAny().(anthropic.TextBlock); ok {
+			text.WriteString(v.Text)
+		}
+	}
+	usage := api.Usage{
+		InputTokens:         int(msg.Usage.InputTokens),
+		OutputTokens:        int(msg.Usage.OutputTokens),
+		CacheCreationTokens: int(msg.Usage.CacheCreationInputTokens),
+		CacheReadTokens:     int(msg.Usage.CacheReadInputTokens),
+	}
+	p.mu.Lock()
+	p.total = p.total.Add(usage)
+	p.mu.Unlock()
+	debug.Recordfc(reqID, "provider", debug.LevelInfo,
+		"← anthropic.DescribeImage (%v in=%d out=%d, %d chars)", elapsed, usage.InputTokens, usage.OutputTokens, text.Len())
+	if strings.TrimSpace(text.String()) == "" {
+		return "", errors.New("vision model returned no text")
+	}
+	return strings.TrimSpace(text.String()), nil
+}
+
+// VisionModel returns the current model id for cache-keying extraction.
+func (p *AnthropicProvider) VisionModel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.model)
 }
 
 func (p *AnthropicProvider) toMessages(messages []api.Message) []anthropic.MessageParam {

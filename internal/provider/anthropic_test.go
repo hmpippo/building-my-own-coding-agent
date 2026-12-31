@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,5 +73,62 @@ func TestAnthropicStreamAccumulatesMessage(t *testing.T) {
 	wantUsage := api.Usage{InputTokens: 10, OutputTokens: 7, CacheCreationTokens: 2, CacheReadTokens: 3}
 	if resp.Usage != wantUsage {
 		t.Errorf("usage = %+v, want %+v", resp.Usage, wantUsage)
+	}
+}
+
+func TestAnthropicDescribeImage(t *testing.T) {
+	img := []byte{0x89, 'P', 'N', 'G', 1, 2, 3}
+	prompt := "describe this screenshot"
+	var got struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Source struct {
+					Type      string `json:"type"`
+					MediaType string `json:"media_type"`
+					Data      string `json:"data"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"a screenshot of code"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+
+	p := NewAnthropicProvider(anthropic.Model("claude-sonnet-4-6"), 128, "")
+	text, err := p.DescribeImage(context.Background(), ImageInput{Data: img, MediaType: "image/png"}, prompt)
+	if err != nil {
+		t.Fatalf("DescribeImage: %v", err)
+	}
+	if text != "a screenshot of code" {
+		t.Errorf("text = %q", text)
+	}
+	if len(got.Messages) != 1 || got.Messages[0].Role != "user" || len(got.Messages[0].Content) != 2 {
+		t.Fatalf("unexpected messages: %+v", got.Messages)
+	}
+	imgBlock := got.Messages[0].Content[0]
+	if imgBlock.Type != "image" || imgBlock.Source.Type != "base64" ||
+		imgBlock.Source.MediaType != "image/png" || imgBlock.Source.Data != base64.StdEncoding.EncodeToString(img) {
+		t.Errorf("image block = %+v", imgBlock)
+	}
+	if txt := got.Messages[0].Content[1]; txt.Type != "text" || txt.Text != prompt {
+		t.Errorf("text block = %+v", txt)
+	}
+	if p.VisionModel() != "claude-sonnet-4-6" {
+		t.Errorf("VisionModel = %q", p.VisionModel())
+	}
+	if u := p.TotalUsage(); u.InputTokens != 5 || u.OutputTokens != 2 {
+		t.Errorf("usage = %+v, want in=5 out=2", u)
 	}
 }
