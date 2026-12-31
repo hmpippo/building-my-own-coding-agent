@@ -595,7 +595,8 @@ func main() {
 		SelectModel:    pickerSelectModel,
 		KeyWarning:     providerKeyWarning,
 	}
-	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks)
+	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks,
+		ui.NewWorkspaceLocation(cwd, home))
 	activeProgram = program
 
 	// debug events from anywhere in the harness push a refresh into the TUI

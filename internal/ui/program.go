@@ -184,6 +184,7 @@ type harness struct {
 	usageFunc  UsageFunc
 	policyFunc PolicyFunc
 	shutdown   ShutdownFunc
+	location   WorkspaceLocation
 
 	width, height int
 
@@ -363,12 +364,13 @@ var activeViewportWidth atomic.Int64
 // should fall back to their default width.
 func CurrentWidth() int { return int(activeViewportWidth.Load()) }
 
-func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks, pickerHooks PickerHooks) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks, pickerHooks PickerHooks, location WorkspaceLocation) *tea.Program {
 	width := TermWidth()
 	activeViewportWidth.Store(int64(width))
 	banner := BannerText(width)
 	m := newHarness(runner, usageFunc, shutdown, banner)
 	m.policyFunc = policyFunc
+	m.location = location
 	m.bannerWidth = width
 	m.sessionHooks = sessionHooks
 	m.pickerHooks = pickerHooks
@@ -2048,22 +2050,60 @@ func (m harness) inputArea() string {
 	//   running agent → spinner + thinking message
 	//   MCP loading   → spinner + "connecting MCP…" while servers connect
 	//   idle          → token-usage summary, if any
-	statusLine := ""
+	statusLeft := ""
 	switch {
 	case m.state == stateRunning:
 		if m.runCancelled {
-			statusLine = "  " + m.spinner.View() + " " + Dimmed("cancelling...")
+			statusLeft = "  " + m.spinner.View() + " " + Dimmed("cancelling...")
 		} else {
-			statusLine = "  " + m.spinner.View() + " " + Dimmed("thinking... · esc: cancel"+activeSubagentSummary())
+			statusLeft = "  " + m.spinner.View() + " " + Dimmed("thinking... · esc: cancel"+activeSubagentSummary())
 		}
 	case m.state == stateSummarizing:
-		statusLine = "  " + m.spinner.View() + " " + Dimmed("summarizing session... (ctrl-c to skip)")
+		statusLeft = "  " + m.spinner.View() + " " + Dimmed("summarizing session... (ctrl-c to skip)")
 	case m.mcpLoading:
-		statusLine = "  " + m.spinner.View() + " " + Dimmed(m.mcpStatusText())
+		statusLeft = "  " + m.spinner.View() + " " + Dimmed(m.mcpStatusText())
 	case m.state == stateIdle:
-		statusLine = "  " + Dimmed(m.idleStatus())
+		statusLeft = "  " + Dimmed(m.idleStatus())
 	}
+	statusLine := m.composeStatusLine(statusLeft)
 	return statusLine + "\n" + box + popup + "\n" + hint
+}
+
+const statusRightMargin = 2
+
+// composeStatusLine right-aligns the workspace label on the status line.
+// When space is tight the label yields first (compacted path, then branch,
+// then hidden) so the left status text never shifts or wraps.
+func (m harness) composeStatusLine(left string) string {
+	minGap := 2
+	avail := m.width - lipgloss.Width(left) - minGap - statusRightMargin
+	right := m.locationLabelFor(avail)
+	if right == "" {
+		return left
+	}
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - statusRightMargin
+	if gap < 0 {
+		return left
+	}
+	return left + strings.Repeat(" ", gap) + right + strings.Repeat(" ", statusRightMargin)
+}
+
+// locationLabelFor picks the most detailed workspace label that fits in
+// avail columns: full path + branch → compact path + branch → compact path.
+func (m harness) locationLabelFor(avail int) string {
+	if avail <= 0 || m.location.Cwd == "" {
+		return ""
+	}
+	candidates := []string{m.location.label(false), m.location.label(true)}
+	if cp := m.location.compactPath(); cp != "" {
+		candidates = append(candidates, Dimmed(cp))
+	}
+	for _, c := range candidates {
+		if c != "" && lipgloss.Width(c) <= avail {
+			return c
+		}
+	}
+	return ""
 }
 
 // mcpStatusText formats the loading line shown next to the spinner while
