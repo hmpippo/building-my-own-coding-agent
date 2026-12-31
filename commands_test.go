@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/skill"
 )
 
@@ -191,5 +193,30 @@ func TestResolveConversationPath(t *testing.T) {
 	}
 	if got := resolveConversationPath("./sessions/../demo.json"); got != "demo.json" {
 		t.Errorf("explicit arg = %q, want cleaned demo.json", got)
+	}
+}
+
+func TestProviderAndModelCommandsFallbackToTextWithoutProgram(t *testing.T) {
+	oldAgent, oldProgram := rootAgent, activeProgram
+	activeProgram = nil
+	rootAgent = agent.New(&provider.MockProvider{ModelName: "gpt-5"}, "", nil)
+	t.Cleanup(func() {
+		rootAgent, activeProgram = oldAgent, oldProgram
+	})
+
+	var buf bytes.Buffer
+	cmdProvider("", &buf)
+	out := buf.String()
+	for _, want := range []string{"choices:", "anthropic", "mlx", "usage: /provider"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/provider fallback missing %q:\n%s", want, out)
+		}
+	}
+
+	buf.Reset()
+	cmdModel("", &buf)
+	out = buf.String()
+	if !strings.Contains(out, "current:") || !strings.Contains(out, "or pass any model id") {
+		t.Errorf("/model fallback output unexpected:\n%s", out)
 	}
 }

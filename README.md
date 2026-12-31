@@ -49,12 +49,15 @@ go run .
 Then switch providers mid-session with the slash command — no restart needed:
 
 ```
-/provider              # show current provider + the available choices
+/provider              # open the provider picker (chains into the model picker)
 /provider openai       # swap to OpenAI (defaults to gpt-5-codex)
 /provider openai gpt-4o-mini
 /provider anthropic
+/model                 # open the model picker (type to filter)
 /model gpt-5           # change just the model on the current provider
 ```
+
+No-arg `/provider` and `/model` open a picker modal (↑/↓ select, enter choose, esc cancel; the model picker filters as you type). With no API key set for the active provider, the model list falls back to the built-in suggestions and the status line shows a `⚠ <ENV_VAR> not set` warning — env vars are read at launch, so set one and restart for it to take effect.
 
 Both providers implement the same [`Provider`](internal/provider/provider.go) interface; the rest of the harness is unchanged when you swap. You can also pick the backend at startup with flags, which is handy in scripts and aliases:
 
@@ -229,8 +232,8 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 | Command | Effect |
 |---|---|
 | `/help` | List all commands |
-| `/provider [anthropic\|openai\|openrouter\|mlx] [model]` | Show or swap the LLM provider |
-| `/model [name]` | Show current model or change it (lists live models from the server when available) |
+| `/provider [anthropic\|openai\|openrouter\|mlx] [model]` | Pick or swap the LLM provider (no args opens a picker) |
+| `/model [name]` | Pick or change the model (no args opens a filterable picker; lists live models from the server when available) |
 | `/permission [ask\|allow\|once\|allowlist tool,tool]` | Show or change the tool permission policy |
 | `/tokens` | Show cumulative input/output tokens and estimated cost |
 | `/debug [on\|off\|clear]` | Toggle the live debug panel (provider calls, tool dispatch, compaction) |

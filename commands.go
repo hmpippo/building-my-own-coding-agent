@@ -229,6 +229,10 @@ var knownModels = map[string][]string{
 }
 
 func cmdModel(args string, out io.Writer) {
+	if args == "" && activeProgram != nil {
+		activeProgram.Send(ui.ModelPickerOpenMsg{})
+		return
+	}
 	kind := ProviderKind(rootAgent.Provider)
 	if args == "" {
 		fmt.Fprintf(out, "current: %s  %s\n", ui.Cyan(rootAgent.Provider.Model()), ui.Dimmed("("+kind+")"))
@@ -271,6 +275,10 @@ func cmdModel(args string, out io.Writer) {
 }
 
 func cmdProvider(args string, out io.Writer) {
+	if args == "" && activeProgram != nil {
+		activeProgram.Send(ui.ProviderPickerOpenMsg{})
+		return
+	}
 	if args == "" {
 		fmt.Fprintf(out, "current: %s  %s\n",
 			ui.Cyan(ProviderKind(rootAgent.Provider)),

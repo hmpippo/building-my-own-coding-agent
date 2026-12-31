@@ -266,6 +266,19 @@ type harness struct {
 	mentionIdx     int
 	mentionPopupH  int // last laid-out picker height, for relayout detection
 
+	// provider/model picker modal state. Like sessionsOpen, independent of
+	// modelState so the trailing agentDoneMsg after a slash command cannot
+	// close it.
+	pickerHooks  PickerHooks
+	pickerOpen   bool
+	pickerMode   pickerMode
+	pickerItems  []PickerItem
+	pickerSel    int
+	pickerFilter string
+	pickerNote   string
+	pickerErr    error
+	pickerBusy   bool
+
 	// command-result modal state. Like sessionsOpen, independent of
 	// modelState: the agentDoneMsg that follows a slash command must not
 	// close the popup. Body is kept raw so a resize can re-wrap it.
@@ -350,7 +363,7 @@ var activeViewportWidth atomic.Int64
 // should fall back to their default width.
 func CurrentWidth() int { return int(activeViewportWidth.Load()) }
 
-func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks, pickerHooks PickerHooks) *tea.Program {
 	width := TermWidth()
 	activeViewportWidth.Store(int64(width))
 	banner := BannerText(width)
@@ -358,6 +371,7 @@ func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 	m.policyFunc = policyFunc
 	m.bannerWidth = width
 	m.sessionHooks = sessionHooks
+	m.pickerHooks = pickerHooks
 	// Enable cell motion by default for click-to-select in the debug panel.
 	// No WithMouseAllMotion: that would track every pointer move. Hold
 	// Option/Shift to drag-select, or use `/mouse off` to give the terminal
@@ -492,6 +506,9 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.resultView, cmd = m.resultView.Update(msg)
 			return m, cmd
 		}
+		if m.pickerOpen {
+			return m, nil
+		}
 		// Mouse only matters when the bottom panel is on screen. The modal
 		// hides it; in detail mode we ignore clicks entirely.
 		if !debug.Enabled() || m.debugMode == debugDetail {
@@ -553,6 +570,21 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			list, err := hooks.List()
 			return sessionsListMsg{list: list, err: err}
 		}
+
+	case ProviderPickerOpenMsg:
+		return m.openProviderPicker()
+
+	case ModelPickerOpenMsg:
+		return m.openModelPicker()
+
+	case pickerModelsMsg:
+		return m.handlePickerModels(msg)
+
+	case pickerSwitchMsg:
+		return m.handlePickerSwitch(msg)
+
+	case pickerSelectMsg:
+		return m.handlePickerSelect(msg)
 
 	case sessionsListMsg:
 		if !m.sessionsOpen {
@@ -620,6 +652,9 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.sessionsOpen {
 			return m.updateSessions(msg)
+		}
+		if m.pickerOpen {
+			return m.updatePicker(msg)
 		}
 		// Tab toggles focus between the input box and the debug panel,
 		// regardless of which is currently active. Only meaningful when the
@@ -1239,6 +1274,9 @@ func (m *harness) inModal() bool {
 	if m.sessionsOpen {
 		return true
 	}
+	if m.pickerOpen {
+		return true
+	}
 	if m.commandResultOpen {
 		return true
 	}
@@ -1678,6 +1716,9 @@ func (m harness) View() string {
 	if m.sessionsOpen {
 		return m.viewSessionsModal()
 	}
+	if m.pickerOpen {
+		return m.viewPickerModal()
+	}
 	if m.commandResultOpen {
 		return m.viewCommandResultModal()
 	}
@@ -2081,6 +2122,11 @@ func (m harness) hintText() string {
 // idle status line, dropping whichever pieces are empty.
 func (m harness) idleStatus() string {
 	var parts []string
+	if m.pickerHooks.KeyWarning != nil {
+		if w := m.pickerHooks.KeyWarning(); w != "" {
+			parts = append(parts, w)
+		}
+	}
 	if m.policyFunc != nil {
 		if name := m.policyFunc(); name != "" {
 			parts = append(parts, "permission: "+name)

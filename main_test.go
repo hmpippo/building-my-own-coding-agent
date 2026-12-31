@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
@@ -458,5 +461,117 @@ func TestSummarizeSessionEmptyResponse(t *testing.T) {
 
 	if _, _, err := summarizeSession(context.Background(), p, history); err == nil {
 		t.Fatal("expected an error for an empty response")
+	}
+}
+
+// withRootProvider temporarily points the package-level rootAgent at p so
+// the picker hooks can be exercised without booting the TUI.
+func withRootProvider(t *testing.T, p provider.Provider) {
+	t.Helper()
+	old := rootAgent
+	rootAgent = agent.New(p, "", nil)
+	t.Cleanup(func() { rootAgent = old })
+}
+
+func TestProviderPickerItemsMarksCurrentAndKeyNotes(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
+
+	items := providerPickerItems()
+	var openai, mlx *ui.PickerItem
+	for i := range items {
+		switch items[i].Value {
+		case "openai":
+			openai = &items[i]
+		case "mlx":
+			mlx = &items[i]
+		}
+	}
+	if openai == nil || mlx == nil {
+		t.Fatalf("provider items missing openai/mlx: %+v", items)
+	}
+	if !openai.Current {
+		t.Fatalf("active provider not marked current: %+v", openai)
+	}
+	if openai.Note != "no OPENAI_API_KEY" {
+		t.Fatalf("openai note = %q, want no OPENAI_API_KEY", openai.Note)
+	}
+	if mlx.Note != "" {
+		t.Fatalf("mlx should have no key note, got %q", mlx.Note)
+	}
+}
+
+func TestPickerModelItemsFallsBackWhenKeyMissing(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
+
+	items, note, err := pickerModelItems()
+	if err != nil {
+		t.Fatalf("pickerModelItems: %v", err)
+	}
+	if !strings.Contains(note, "no OPENAI_API_KEY") || !strings.Contains(note, "restart") {
+		t.Fatalf("fallback note = %q, want key name and restart hint", note)
+	}
+	if len(items) != len(knownModels["openai"]) {
+		t.Fatalf("fallback items = %d, want %d built-in models", len(items), len(knownModels["openai"]))
+	}
+	marked := 0
+	for _, it := range items {
+		if it.Current {
+			marked++
+			if it.Value != "gpt-5" {
+				t.Fatalf("current marked on %q, want gpt-5", it.Value)
+			}
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("current markers = %d, want 1", marked)
+	}
+}
+
+func TestPickerModelItemsUsesLiveListForKeylessProvider(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"id":"b-model"},{"id":"a-model","loaded":true}]}`)
+	}))
+	defer srv.Close()
+
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openrouter", srv.URL, "", "b-model", "", 64))
+	items, note, err := pickerModelItems()
+	if err != nil {
+		t.Fatalf("pickerModelItems: %v", err)
+	}
+	if note != "" {
+		t.Fatalf("live list note = %q, want empty", note)
+	}
+	if len(items) != 2 || items[0].Value != "a-model" || items[1].Value != "b-model" {
+		t.Fatalf("live items = %+v", items)
+	}
+	if items[0].Note != "loaded" {
+		t.Fatalf("loaded note = %q, want loaded", items[0].Note)
+	}
+	if !items[1].Current {
+		t.Fatalf("current model not marked: %+v", items[1])
+	}
+}
+
+func TestProviderKeyWarning(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
+	if got := providerKeyWarning(); got != "⚠ OPENAI_API_KEY not set" {
+		t.Fatalf("missing-key warning = %q", got)
+	}
+
+	t.Setenv("OPENAI_API_KEY", "sk-test")
+	if got := providerKeyWarning(); got != "" {
+		t.Fatalf("warning with key set = %q, want empty", got)
+	}
+
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("mlx", "http://127.0.0.1:1", "", "m", "", 64))
+	if got := providerKeyWarning(); got != "" {
+		t.Fatalf("mlx warning = %q, want empty", got)
 	}
 }

@@ -562,7 +562,14 @@ func main() {
 		},
 		Resume: resumeSession,
 	}
-	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks)
+	pickerHooks := ui.PickerHooks{
+		Providers:      providerPickerItems,
+		SelectProvider: pickerSelectProvider,
+		Models:         pickerModelItems,
+		SelectModel:    pickerSelectModel,
+		KeyWarning:     providerKeyWarning,
+	}
+	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks)
 	activeProgram = program
 
 	// debug events from anywhere in the harness push a refresh into the TUI
@@ -805,6 +812,117 @@ func switchProvider(name, model string) error {
 	rootAgent.Provider = p
 	registerSubagents(p)
 	return nil
+}
+
+// providerPickerItems lists KnownProviders for the /provider picker, marking
+// the active one and noting when its API key env var is unset. mlx needs no
+// key, so apiKeyEnv returns "" and it gets no note.
+func providerPickerItems() []ui.PickerItem {
+	cur := ProviderKind(rootAgent.Provider)
+	items := make([]ui.PickerItem, 0, len(KnownProviders))
+	for _, name := range KnownProviders {
+		note := ""
+		if env := apiKeyEnv(name); env != "" && !apiKeySet(name) {
+			note = "no " + env
+		}
+		items = append(items, ui.PickerItem{
+			Value:   name,
+			Label:   name,
+			Note:    note,
+			Current: name == cur,
+		})
+	}
+	return items
+}
+
+// pickerSelectProvider swaps the active provider with that provider's
+// default model. The picker chains straight into the model picker after
+// this returns nil.
+func pickerSelectProvider(name string) error {
+	if err := switchProvider(name, ""); err != nil {
+		return err
+	}
+	if activeSessions != nil {
+		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
+	}
+	return nil
+}
+
+// pickerModelItems lists the active provider's models for the /model picker.
+// The live endpoint is only called when its key is set (mlx and openrouter
+// are keyless for listing), and every failure falls back to knownModels with
+// a note explaining why — the picker is never empty.
+func pickerModelItems() ([]ui.PickerItem, string, error) {
+	p := rootAgent.Provider
+	kind := ProviderKind(p)
+	cur := p.Model()
+
+	if env := apiKeyEnv(kind); env != "" && kind != "openrouter" && !apiKeySet(kind) {
+		return knownModelItems(kind, cur),
+			"no " + env + " — showing built-in suggestions (set it and restart for the live list)", nil
+	}
+	if lister, ok := p.(provider.ModelLister); ok {
+		models, err := lister.ListModels(context.Background())
+		if err != nil {
+			return knownModelItems(kind, cur),
+				"live list failed: " + err.Error() + " — showing built-in suggestions", nil
+		}
+		if len(models) == 0 {
+			return knownModelItems(kind, cur),
+				"server returned no models — showing built-in suggestions", nil
+		}
+		items := make([]ui.PickerItem, 0, len(models))
+		for _, m := range models {
+			note := ""
+			if m.Loaded {
+				note = "loaded"
+			}
+			items = append(items, ui.PickerItem{
+				Value:   m.ID,
+				Label:   m.ID,
+				Note:    note,
+				Current: m.ID == cur,
+			})
+		}
+		return items, "", nil
+	}
+	return knownModelItems(kind, cur), "showing built-in suggestions", nil
+}
+
+func knownModelItems(kind, current string) []ui.PickerItem {
+	models := knownModels[kind]
+	items := make([]ui.PickerItem, 0, len(models))
+	for _, m := range models {
+		items = append(items, ui.PickerItem{
+			Value:   m,
+			Label:   m,
+			Current: m == current,
+		})
+	}
+	return items
+}
+
+// pickerSelectModel applies a model chosen in the picker and records it on
+// the active session, mirroring /model <name>.
+func pickerSelectModel(id string) error {
+	rootAgent.Provider.SetModel(id)
+	if activeSessions != nil {
+		_ = activeSessions.UpdateProviderModel(ProviderKind(rootAgent.Provider), rootAgent.Provider.Model())
+	}
+	return nil
+}
+
+// providerKeyWarning returns the idle status-line warning for the active
+// provider when its key env var is unset. mlx needs no key. Env vars are
+// read from this process's environment at launch, so setting one mid-session
+// takes effect after a restart.
+func providerKeyWarning() string {
+	kind := ProviderKind(rootAgent.Provider)
+	env := apiKeyEnv(kind)
+	if env == "" || apiKeySet(kind) {
+		return ""
+	}
+	return "⚠ " + env + " not set"
 }
 
 // ProviderKind returns the short name of a provider value. Used by /model
