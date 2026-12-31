@@ -17,6 +17,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/mention"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/subagent"
 )
@@ -251,6 +252,19 @@ type harness struct {
 	sessionSel   int
 	sessionErr   error
 	sessionBusy  bool
+
+	// @-mention picker state. mentionIndex/mentionHidden cache the working
+	// tree walked for the current cwd; mentioning only replaces the input
+	// token, expansion into a marker block happens at submit time.
+	mentionRoot    string
+	mentionIndex   *mention.Index
+	mentionHidden  *mention.Index
+	mentionOpen    bool
+	mentionStart   int // rune offset of the triggering '@' in the input
+	mentionQuery   string
+	mentionEntries []mention.Entry
+	mentionIdx     int
+	mentionPopupH  int // last laid-out picker height, for relayout detection
 
 	// command-result modal state. Like sessionsOpen, independent of
 	// modelState: the agentDoneMsg that follows a slash command must not
@@ -616,6 +630,15 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.debugFocus {
 			return m.updateDebugFocus(msg)
 		}
+		// The @-mention picker gets first crack at keys so tab accepts a
+		// candidate instead of toggling the debug panel, and esc closes the
+		// picker instead of reaching the textarea.
+		if m.mentionOpen {
+			if next, cmd, handled := m.updateMentionKey(msg); handled {
+				next.syncInputHeight()
+				return next, cmd
+			}
+		}
 		if m.state == stateRunning && msg.Type == tea.KeyEsc {
 			if m.runCancel != nil && !m.runCancelled {
 				m.runCancel()
@@ -779,6 +802,9 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
+		// The user-facing echo and history keep the raw @path tokens; the
+		// model sees a marker block with file/directory annotations instead.
+		runText := text
 		// Echo the prompt into scrollback so the user can scan back through
 		// the conversation. A timestamped divider above each turn gives an
 		// obvious "this is a new prompt" marker — without it, tool log
@@ -788,12 +814,14 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// result modal or is a self-describing inline ack, so echoing the
 		// command line would only add clutter to the conversation.
 		if !strings.HasPrefix(text, "/") {
+			runText = expandMentions(text)
 			m.output.WriteString("\n" + renderTurnHeader(m.viewport.Width) + "\n")
 			m.output.WriteString(renderSubmittedPrompt(text, m.viewport.Width) + "\n")
 			m.setConversationContent()
 			m.viewport.GotoBottom()
 			m.followBottom = true
 		}
+		m.closeMention()
 		m.input.SetValue("")
 		m.rememberInput(text)
 		m.state = stateRunning
@@ -802,7 +830,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.runCancelled = false
 		// Kick the spinner alongside the agent run so it animates while
 		// we wait. The TickMsg handler self-perpetuates while running.
-		return m, tea.Batch(m.runOnce(ctx, text), m.spinner.Tick)
+		return m, tea.Batch(m.runOnce(ctx, runText), m.spinner.Tick)
 
 	case tea.KeyCtrlC, tea.KeyCtrlD:
 		// Both quit keys run the shutdown summary when the agent is idle.
@@ -813,9 +841,11 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.beginShutdown(false)
 
 	case tea.KeyCtrlP:
+		m.closeMention()
 		return m.historyBack()
 
 	case tea.KeyCtrlN:
+		m.closeMention()
 		return m.historyForward()
 
 	case tea.KeyPgUp, tea.KeyPgDown, tea.KeyHome, tea.KeyEnd:
@@ -827,6 +857,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.refreshMention()
 	return m, cmd
 }
 
@@ -1159,8 +1190,9 @@ func (m *harness) rememberInput(text string) {
 // the rows.
 func (m *harness) syncInputHeight() {
 	before := m.input.Height()
+	beforePopup := m.mentionPopupH
 	fitTextarea(&m.input)
-	if m.input.Height() != before {
+	if m.input.Height() != before || m.mentionPopupHeight() != beforePopup {
 		m.layout()
 		if m.followBottom {
 			m.viewport.GotoBottom()
@@ -1175,6 +1207,7 @@ func (m *harness) syncInputHeight() {
 func (m *harness) layout() {
 	m.input.SetWidth(max(m.width-6, 20))
 	fitTextarea(&m.input)
+	m.mentionPopupH = m.mentionPopupHeight()
 
 	if m.inModal() {
 		modalW, modalH := m.modalSize()
@@ -1187,8 +1220,8 @@ func (m *harness) layout() {
 		return
 	}
 
-	// spinner line (1) + box border (2) + textarea rows + hint (1)
-	inputHeight := 1 + 2 + m.input.Height() + 1
+	// spinner line (1) + box border (2) + textarea rows + picker + hint (1)
+	inputHeight := 1 + 2 + m.input.Height() + m.mentionPopupHeight() + 1
 	debugH := 0
 	if debug.Enabled() {
 		debugH = debugPanelHeight
@@ -1961,6 +1994,10 @@ func (m harness) inputArea() string {
 		Padding(0, 1).
 		Width(w).
 		Render(m.input.View())
+	popup := ""
+	if m.mentionOpen {
+		popup = "\n" + m.mentionPopup()
+	}
 	hint := Dimmed(m.hintText())
 
 	// One line above the input box is always reserved. Priority order:
@@ -1982,7 +2019,7 @@ func (m harness) inputArea() string {
 	case m.state == stateIdle:
 		statusLine = "  " + Dimmed(m.idleStatus())
 	}
-	return statusLine + "\n" + box + "\n" + hint
+	return statusLine + "\n" + box + popup + "\n" + hint
 }
 
 // mcpStatusText formats the loading line shown next to the spinner while
@@ -2013,6 +2050,9 @@ func plural(n int) string {
 // hintText returns the keymap hint shown under the input box. Changes with
 // the active focus so the user always sees which keys are live.
 func (m harness) hintText() string {
+	if m.mentionOpen {
+		return "  ↑/↓: select · tab/enter: accept · esc: close"
+	}
 	if m.state == stateSummarizing {
 		return "  quitting · ctrl-c/ctrl-d: skip summary and exit"
 	}
