@@ -18,6 +18,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/permission"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/session"
@@ -47,7 +48,7 @@ func init() {
 	commands["new"] = command{description: "start a new session (current one is saved)", run: cmdNew}
 	commands["sessions"] = command{description: "browse saved sessions and resume one", run: cmdSessions}
 	commands["tools"] = command{description: "list available tools", run: cmdTools}
-	commands["context"] = command{description: "show the AGENTS.md context and skills catalog added to the system prompt", run: cmdContext}
+	commands["context"] = command{description: "show the AGENTS.md, memory preamble, and skills catalog added to the system prompt", run: cmdContext}
 	commands["skills"] = command{description: "list installed skills and the directories they were loaded from", run: cmdSkills}
 	commands["subagents"] = command{description: "list subagents (registered and currently running)", run: cmdSubagents}
 	commands["compact"] = command{
@@ -503,19 +504,24 @@ func cmdSessions(_ string, out io.Writer) {
 	}
 }
 
-// cmdContext prints the project-level prompt additions: AGENTS.md and the
-// skills catalog. AGENTS.md is re-read from disk so the output reflects the
-// file as it is now; the skills catalog is the startup snapshot the model
-// actually saw (skills are not hot-reloaded).
+// cmdContext prints the project-level prompt additions: AGENTS.md, the
+// memory preamble, and the skills catalog. AGENTS.md is re-read from disk so
+// the output reflects the file as it is now; the memory preamble and skills
+// catalog are the startup snapshots the model actually saw. NoMemory returns
+// an empty preamble, so the output stays quiet when memory isn't wired up.
 func cmdContext(_ string, out io.Writer) {
 	ctx := loadAgentsContext()
+	pre, _ := memory.Default.Preamble(context.Background())
 	cat := skill.Default.Index()
-	if ctx == "" && cat == "" {
-		fmt.Fprintln(out, ui.Dimmed("no AGENTS.md or skills in the working directory — nothing added to the system prompt"))
+	if ctx == "" && pre == "" && cat == "" {
+		fmt.Fprintln(out, ui.Dimmed("no AGENTS.md, memory, or skills in the working directory — nothing added to the system prompt"))
 		return
 	}
 	if ctx != "" {
 		fmt.Fprint(out, ctx)
+	}
+	if pre != "" {
+		fmt.Fprint(out, pre)
 	}
 	if cat != "" {
 		fmt.Fprint(out, cat)

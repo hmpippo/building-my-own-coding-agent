@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/skill"
 )
@@ -208,6 +210,37 @@ func TestContextCommandIncludesSkillsCatalog(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "# Skills") || !strings.Contains(out, "`deploy`") {
 		t.Errorf("/context output should include the skills catalog:\n%s", out)
+	}
+}
+
+// fixedPreamble is a memory.Store that only answers Preamble; the other
+// methods stay no-ops because /context never calls them.
+type fixedPreamble string
+
+func (fixedPreamble) Save(context.Context, memory.Entry) error { return nil }
+func (fixedPreamble) Recall(context.Context, string, int) ([]memory.Entry, error) {
+	return nil, nil
+}
+func (p fixedPreamble) Preamble(context.Context) (string, error) { return string(p), nil }
+
+func TestContextCommandIncludesMemoryPreamble(t *testing.T) {
+	withSkills(t, map[string]string{
+		"deploy/SKILL.md": "---\nname: deploy\ndescription: Use when shipping.\n---\nbody",
+	})
+	old := memory.Default
+	memory.Default = fixedPreamble("\n\n# Recent sessions (most recent first)\n\n- 2027-01-01 (bugfix): fixed the parser\n")
+	t.Cleanup(func() { memory.Default = old })
+
+	var buf bytes.Buffer
+	cmdContext("", &buf)
+	out := buf.String()
+	if !strings.Contains(out, "fixed the parser") {
+		t.Errorf("/context output should include the memory preamble:\n%s", out)
+	}
+	pre := strings.Index(out, "# Recent sessions")
+	cat := strings.Index(out, "# Skills")
+	if pre < 0 || cat < 0 || pre > cat {
+		t.Errorf("/context should print the memory preamble before the skills catalog:\n%s", out)
 	}
 }
 
