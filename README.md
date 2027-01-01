@@ -30,6 +30,18 @@ A terminal-based coding agent (~600 lines of Go) that:
 - Go 1.21+ (the project uses generics and the `max` builtin)
 - An Anthropic API key — [console.anthropic.com](https://console.anthropic.com) → Settings → API Keys
 
+## Install
+
+Prebuilt binaries (`alexcode`) for macOS and Linux (amd64/arm64) are on the [Releases](https://github.com/hmpippo/building-my-own-coding-agent/releases) page:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hmpippo/building-my-own-coding-agent/main/install.sh | sh
+```
+
+The script picks the right archive for your OS/architecture, verifies its checksum, and installs `alexcode` to `/usr/local/bin` (or `~/.local/bin` if that isn't writable). Re-run the same command to upgrade. Pin a version with `VERSION=v0.1.0`, or choose a directory with `ALEXCODE_INSTALL_DIR=~/bin`.
+
+Go users can also build from source: `go install github.com/hmpippo/building-my-own-coding-agent@latest` (the binary is named after the module by `go install`) or clone and `go run .` as below.
+
 ## Quick start
 
 ```sh

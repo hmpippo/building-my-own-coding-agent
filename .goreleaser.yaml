@@ -1,0 +1,45 @@
+version: 2
+
+project_name: alexcode
+
+builds:
+  - id: alexcode
+    main: .
+    binary: alexcode
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+
+# Versionless asset names so install.sh can use
+# /releases/latest/download/alexcode_<Os>_<Arch>.tar.gz without calling the API.
+archives:
+  - id: alexcode
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+      - "^Merge"
+
+release:
+  draft: false
+  prerelease: auto

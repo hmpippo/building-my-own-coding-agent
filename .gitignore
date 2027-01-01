@@ -2,6 +2,9 @@
 /harness
 /sitegen
 
+# GoReleaser output
+/dist
+
 # Runtime artifacts (compaction logs, etc.)
 *.log
 
