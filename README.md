@@ -35,16 +35,10 @@ A terminal-based coding agent (~600 lines of Go) that:
 ```sh
 git clone git@github.com:hmpippo/building-my-own-coding-agent.git
 cd building-my-own-coding-agent
-export ANTHROPIC_API_KEY=sk-ant-...
 go run .
 ```
 
-To run against OpenAI as well, export the key once:
-
-```sh
-export OPENAI_API_KEY=sk-...
-go run .
-```
+On first run, type `/connect` and pick a provider from the list, then paste your API key. The key is saved to `~/.config/harness/credentials.json` (mode `0600`, honoring `$XDG_CONFIG_HOME`), so you only do this once. API keys are read **only** from that file — environment variables are ignored. Run `/connect` again to replace a saved key; saving a key for the active provider takes effect immediately (no restart).
 
 Then switch providers mid-session with the slash command — no restart needed:
 
@@ -57,7 +51,7 @@ Then switch providers mid-session with the slash command — no restart needed:
 /model gpt-5           # change just the model on the current provider
 ```
 
-No-arg `/provider` and `/model` open a picker modal (↑/↓ select, enter choose, esc cancel; the model picker filters as you type). With no API key set for the active provider, the model list falls back to the built-in suggestions and the status line shows a `⚠ <ENV_VAR> not set` warning — env vars are read at launch, so set one and restart for it to take effect.
+No-arg `/provider` and `/model` open a picker modal (↑/↓ select, enter choose, esc cancel; the model picker filters as you type). With no API key saved for the active provider, the model list falls back to the built-in suggestions and the status line shows a `⚠ no API key — /connect` warning; entering a key via `/connect` makes it work immediately. Providers that don't need a key (`mlx`) are left out of `/connect`.
 
 Both providers implement the same [`Provider`](internal/provider/provider.go) interface; the rest of the harness is unchanged when you swap. You can also pick the backend at startup with flags, which is handy in scripts and aliases:
 
@@ -76,8 +70,7 @@ The OpenAI adapter also serves any OpenAI-compatible endpoint; two more names ar
 OpenRouter (needs a tool-calling model — `openrouter/free` routes across free models and supports tools):
 
 ```sh
-export OPENROUTER_API_KEY=sk-or-...
-LLM_PROVIDER=openrouter go run .            # defaults to openrouter/free
+LLM_PROVIDER=openrouter go run .            # defaults to openrouter/free; /connect openrouter first
 LLM_PROVIDER=openrouter LLM_MODEL=anthropic/claude-sonnet-4.5 go run .
 ```
 
@@ -254,6 +247,7 @@ There's a subtle bit: a naive truncation can leave a `tool_use` block without it
 |---|---|
 | `/help` | List all commands |
 | `/provider [anthropic\|openai\|openrouter\|mlx] [model]` | Pick or swap the LLM provider (no args opens a picker) |
+| `/connect [provider]` | Save an API key for a provider in `~/.config/harness/credentials.json` (masked prompt) |
 | `/model [name]` | Pick or change the model (no args opens a filterable picker; lists live models from the server when available) |
 | `/permission [ask\|allow\|once\|allowlist tool,tool]` | Show or change the tool permission policy |
 | `/tokens` | Show cumulative input/output tokens and estimated cost |

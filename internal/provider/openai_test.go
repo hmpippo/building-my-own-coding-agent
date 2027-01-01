@@ -17,6 +17,35 @@ import (
 // difference that matters is the token-limit field name. Pin that down with
 // a local httptest server so a future refactor can't silently break OpenRouter
 // or MLX.
+// TestOpenAICompatibleIgnoresEnvAPIKey pins the credentials-file-only rule:
+// OPENAI_API_KEY must never be picked up implicitly by the SDK.
+func TestOpenAICompatibleIgnoresEnvAPIKey(t *testing.T) {
+	auths := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"id":"m"}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("OPENAI_API_KEY", "env-key")
+
+	if _, err := NewOpenAICompatibleProvider("openai", srv.URL, "cred-key", "m", "", 64).
+		ListModels(context.Background()); err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if got := <-auths; got != "Bearer cred-key" {
+		t.Errorf("Authorization = %q, want explicit cred-key", got)
+	}
+
+	if _, err := NewOpenAICompatibleProvider("openai", srv.URL, "", "m", "", 64).
+		ListModels(context.Background()); err != nil {
+		t.Fatalf("ListModels with empty key: %v", err)
+	}
+	if got := <-auths; got == "Bearer env-key" {
+		t.Errorf("empty key fell back to env key %q", got)
+	}
+}
+
 func TestOpenAICompatibleRequestShape(t *testing.T) {
 	cases := []struct {
 		kind        string

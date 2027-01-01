@@ -23,6 +23,7 @@ import (
 	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/compact"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/credentials"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/mcp"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
@@ -96,6 +97,10 @@ var activeTokenBudget = defaultTokenBudget
 // stashed at package scope so /provider can construct replacement providers
 // with the same prompt mid-session.
 var activeSysPrompt string
+
+// activeCredentials is the user-level credential store. It is the only place
+// API keys are read from; env vars are intentionally ignored.
+var activeCredentials *credentials.Store
 
 // activeProgram is the Bubble Tea program, exposed at package scope so
 // slash commands can send messages into the UI (e.g. DebugToggleMsg).
@@ -383,6 +388,12 @@ func main() {
 	// experience.
 	activeSysPrompt = systemPrompt + loadAgentsContext()
 
+	if credPath, err := credentials.DefaultPath(); err != nil {
+		fmt.Fprintf(os.Stderr, "credentials: %v (API keys unavailable; /connect will not work)\n", err)
+	} else {
+		activeCredentials = credentials.NewStore(credPath)
+	}
+
 	mem, memErr := memory.NewSessionFiles(".harness")
 	if memErr != nil {
 		fmt.Fprintf(os.Stderr, "memory: %v (continuing without persistent memory)\n", memErr)
@@ -589,11 +600,13 @@ func main() {
 		Resume: resumeSession,
 	}
 	pickerHooks := ui.PickerHooks{
-		Providers:      providerPickerItems,
-		SelectProvider: pickerSelectProvider,
-		Models:         pickerModelItems,
-		SelectModel:    pickerSelectModel,
-		KeyWarning:     providerKeyWarning,
+		Providers:        providerPickerItems,
+		SelectProvider:   pickerSelectProvider,
+		Models:           pickerModelItems,
+		SelectModel:      pickerSelectModel,
+		KeyWarning:       providerKeyWarning,
+		ConnectProviders: connectPickerItems,
+		SaveKey:          connectSaveKey,
 	}
 	slashHooks := ui.SlashHooks{Commands: slashCommandCatalog}
 	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks, slashHooks,
@@ -717,16 +730,37 @@ var KnownProviders = []string{"anthropic", "openai", "openrouter", "mlx"}
 
 // providerDefaults keeps per-backend defaults out of the switch so the
 // OpenRouter/MLX endpoints stay discoverable in one place. The base URL is
-// overridable with <KIND>_BASE_URL; the key is read from the env var named
-// here ("" means the backend needs no key).
+// overridable with <KIND>_BASE_URL; needsKey marks backends whose key comes
+// from the user credentials file (anthropic is handled in providerNeedsKey).
 var providerDefaults = map[string]struct {
-	model   string
-	baseURL string
-	apiKey  string // env var name; "" means the backend needs no key
+	model    string
+	baseURL  string
+	needsKey bool
 }{
-	"openai":     {model: "gpt-5-codex", apiKey: "OPENAI_API_KEY"},
-	"openrouter": {model: "openrouter/free", baseURL: "https://openrouter.ai/api/v1", apiKey: "OPENROUTER_API_KEY"},
-	"mlx":        {model: "DreamFoundries/Qwen3.5-4B-8bit", baseURL: "http://127.0.0.1:8080/v1", apiKey: ""},
+	"openai":     {model: "gpt-5-codex", needsKey: true},
+	"openrouter": {model: "openrouter/free", baseURL: "https://openrouter.ai/api/v1", needsKey: true},
+	"mlx":        {model: "DreamFoundries/Qwen3.5-4B-8bit", baseURL: "http://127.0.0.1:8080/v1", needsKey: false},
+}
+
+// providerNeedsKey reports whether name requires an API key. Keyless backends
+// (mlx) are excluded from /connect and never trigger key warnings.
+func providerNeedsKey(name string) bool {
+	if name == "anthropic" {
+		return true
+	}
+	return providerDefaults[name].needsKey
+}
+
+// resolveAPIKey reads provider's key from the credentials file. There is no
+// environment fallback: the credentials file is the single source of truth.
+func resolveAPIKey(provider string) (string, error) {
+	if !providerNeedsKey(provider) {
+		return "", nil
+	}
+	if activeCredentials == nil {
+		return "", errors.New("credential store is not configured")
+	}
+	return activeCredentials.Get(provider)
 }
 
 // envOr returns the env var's value or fallback when it is unset/empty.
@@ -757,13 +791,23 @@ func newProvider(cfg startupConfig, sysPrompt string) (provider.Provider, error)
 // newProviderByName constructs a provider by short name. An empty model
 // string falls back to that provider's default. Unknown names error.
 func newProviderByName(name, model, sysPrompt string) (provider.Provider, error) {
+	apiKey := ""
+	if providerNeedsKey(name) {
+		// A missing key is fine (the status line warns); an unreadable
+		// credentials file also degrades to no key rather than blocking the
+		// provider switch, and the warning makes the cause visible.
+		key, err := resolveAPIKey(name)
+		if err == nil {
+			apiKey = key
+		}
+	}
 	switch name {
 	case "anthropic":
 		m := anthropic.Model(model)
 		if m == "" {
 			m = anthropic.ModelClaudeOpus4_7
 		}
-		return provider.NewAnthropicProvider(m, 8192, sysPrompt), nil
+		return provider.NewAnthropicProvider(apiKey, m, 8192, sysPrompt), nil
 	case "openai", "openrouter", "mlx":
 		d := providerDefaults[name]
 		if model == "" {
@@ -774,10 +818,6 @@ func newProviderByName(name, model, sysPrompt string) (provider.Provider, error)
 		baseURL := d.baseURL
 		if baseURL != "" {
 			baseURL = envOr(strings.ToUpper(name)+"_BASE_URL", baseURL)
-		}
-		apiKey := ""
-		if d.apiKey != "" {
-			apiKey = os.Getenv(d.apiKey)
 		}
 		return provider.NewOpenAICompatibleProvider(name, baseURL, apiKey, model, sysPrompt, 8192), nil
 	default:
@@ -889,15 +929,19 @@ func switchProvider(name, model string) error {
 }
 
 // providerPickerItems lists KnownProviders for the /provider picker, marking
-// the active one and noting when its API key env var is unset. mlx needs no
-// key, so apiKeyEnv returns "" and it gets no note.
+// the active one and noting when a required API key is missing. mlx needs no
+// key, so it gets no note.
 func providerPickerItems() []ui.PickerItem {
 	cur := ProviderKind(rootAgent.Provider)
 	items := make([]ui.PickerItem, 0, len(KnownProviders))
 	for _, name := range KnownProviders {
 		note := ""
-		if env := apiKeyEnv(name); env != "" && !apiKeySet(name) {
-			note = "no " + env
+		if providerNeedsKey(name) {
+			if key, err := resolveAPIKey(name); err != nil {
+				note = "credentials unreadable"
+			} else if key == "" {
+				note = "no API key — /connect"
+			}
 		}
 		items = append(items, ui.PickerItem{
 			Value:   name,
@@ -907,6 +951,52 @@ func providerPickerItems() []ui.PickerItem {
 		})
 	}
 	return items
+}
+
+// connectPickerItems lists the key-requiring providers for /connect, showing
+// whether a key is already saved. Keyless backends (mlx) are omitted.
+func connectPickerItems() []ui.PickerItem {
+	cur := ProviderKind(rootAgent.Provider)
+	items := make([]ui.PickerItem, 0, len(KnownProviders))
+	for _, name := range KnownProviders {
+		if !providerNeedsKey(name) {
+			continue
+		}
+		note := "not configured"
+		if key, err := resolveAPIKey(name); err != nil {
+			note = "credentials unreadable"
+		} else if key != "" {
+			note = "configured"
+		}
+		items = append(items, ui.PickerItem{
+			Value:   name,
+			Label:   name,
+			Note:    note,
+			Current: name == cur,
+		})
+	}
+	return items
+}
+
+// connectSaveKey persists a key and, when it belongs to the active provider,
+// rebuilds that provider immediately with the current model so no restart is
+// needed. Other providers pick the key up on the next /provider switch.
+func connectSaveKey(provider, key string) error {
+	if !providerNeedsKey(provider) {
+		return fmt.Errorf("provider %q does not use an API key", provider)
+	}
+	if activeCredentials == nil {
+		return errors.New("credential store is not configured")
+	}
+	if err := activeCredentials.Set(provider, key); err != nil {
+		return err
+	}
+	if rootAgent != nil && ProviderKind(rootAgent.Provider) == provider {
+		if err := switchProvider(provider, rootAgent.Provider.Model()); err != nil {
+			return fmt.Errorf("key saved, but reloading provider failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // pickerSelectProvider swaps the active provider with that provider's
@@ -931,9 +1021,14 @@ func pickerModelItems() ([]ui.PickerItem, string, error) {
 	kind := ProviderKind(p)
 	cur := p.Model()
 
-	if env := apiKeyEnv(kind); env != "" && kind != "openrouter" && !apiKeySet(kind) {
-		return knownModelItems(kind, cur),
-			"no " + env + " — showing built-in suggestions (set it and restart for the live list)", nil
+	if providerNeedsKey(kind) && kind != "openrouter" {
+		if key, err := resolveAPIKey(kind); err != nil {
+			return knownModelItems(kind, cur),
+				"credentials unreadable — showing built-in suggestions", nil
+		} else if key == "" {
+			return knownModelItems(kind, cur),
+				"no API key — showing built-in suggestions (run /connect for the live list)", nil
+		}
 	}
 	if lister, ok := p.(provider.ModelLister); ok {
 		models, err := lister.ListModels(context.Background())
@@ -987,16 +1082,21 @@ func pickerSelectModel(id string) error {
 }
 
 // providerKeyWarning returns the idle status-line warning for the active
-// provider when its key env var is unset. mlx needs no key. Env vars are
-// read from this process's environment at launch, so setting one mid-session
-// takes effect after a restart.
+// provider when no API key is saved. mlx needs no key. Keys come only from
+// the credentials file; saving one via /connect takes effect immediately.
 func providerKeyWarning() string {
 	kind := ProviderKind(rootAgent.Provider)
-	env := apiKeyEnv(kind)
-	if env == "" || apiKeySet(kind) {
+	if !providerNeedsKey(kind) {
 		return ""
 	}
-	return "⚠ " + env + " not set"
+	key, err := resolveAPIKey(kind)
+	if err != nil {
+		return "⚠ credentials file unreadable — /connect"
+	}
+	if key == "" {
+		return "⚠ no API key — /connect"
+	}
+	return ""
 }
 
 // ProviderKind returns the short name of a provider value. Used by /model

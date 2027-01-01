@@ -4,14 +4,16 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// PickerItem is one selectable row in the /provider and /model picker modals.
-// Value is what the hook receives when the row is chosen; Label is what the
-// user sees (falling back to Value when empty). Note is an optional dim
-// annotation such as "loaded" or "no OPENAI_API_KEY".
+// PickerItem is one selectable row in the /provider, /model and /connect
+// picker modals. Value is what the hook receives when the row is chosen; Label
+// is what the user sees (falling back to Value when empty). Note is an
+// optional dim annotation such as "loaded", "configured", or "no API key —
+// /connect".
 type PickerItem struct {
 	Value   string
 	Label   string
@@ -30,8 +32,20 @@ type PickerHooks struct {
 	Models      func() (items []PickerItem, note string, err error)
 	SelectModel func(id string) error
 	// KeyWarning returns a short status-line warning when the active
-	// provider's API key env var is unset (empty when fine).
+	// provider has no saved API key (empty when fine).
 	KeyWarning func() string
+	// ConnectProviders lists key-requiring providers for the /connect picker.
+	// SaveKey persists the entered key and makes it take effect immediately
+	// when it belongs to the active provider.
+	ConnectProviders func() []PickerItem
+	SaveKey          func(provider, key string) error
+}
+
+// ConnectOpenMsg asks the TUI to open the /connect flow. With Provider empty
+// it starts at the provider picker; otherwise it jumps straight to the masked
+// key prompt for that provider.
+type ConnectOpenMsg struct {
+	Provider string
 }
 
 // ProviderPickerOpenMsg asks the TUI to open the /provider picker modal.
@@ -47,6 +61,8 @@ type pickerMode int
 const (
 	pickerProviders pickerMode = iota
 	pickerModels
+	pickerConnect
+	pickerConnectKey
 )
 
 // pickerModelsMsg carries the result of PickerHooks.Models back into Update.
@@ -73,6 +89,12 @@ type pickerSelectMsg struct {
 	err   error
 }
 
+// connectSaveMsg carries the result of PickerHooks.SaveKey into Update.
+type connectSaveMsg struct {
+	provider string
+	err      error
+}
+
 func (m harness) openProviderPicker() (tea.Model, tea.Cmd) {
 	if m.pickerOpen || m.pickerHooks.Providers == nil {
 		return m, nil
@@ -86,6 +108,82 @@ func (m harness) openProviderPicker() (tea.Model, tea.Cmd) {
 	m.pickerBusy = false
 	m.pickerSel = currentPickerIndex(m.pickerItems)
 	m.layout()
+	return m, nil
+}
+
+func (m harness) openConnectPicker(provider string) (tea.Model, tea.Cmd) {
+	if m.pickerOpen || m.pickerHooks.ConnectProviders == nil {
+		return m, nil
+	}
+	items := m.pickerHooks.ConnectProviders()
+	m.pickerOpen = true
+	m.pickerMode = pickerConnect
+	m.pickerItems = items
+	m.pickerFilter = ""
+	m.pickerNote = ""
+	m.pickerErr = nil
+	m.pickerBusy = false
+	m.pickerSel = currentPickerIndex(items)
+	if provider != "" {
+		idx := -1
+		for i, it := range items {
+			if it.Value == provider {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			m.pickerErr = errors.New("no such key-requiring provider: " + provider)
+			m.layout()
+			return m, nil
+		}
+		m.pickerSel = idx
+		return m.startConnectKeyEntry(provider)
+	}
+	m.layout()
+	return m, nil
+}
+
+// startConnectKeyEntry swaps the connect modal into its masked input step.
+// The textinput uses password echo and lives only in picker state, so the key
+// never reaches the main input box, its history, or the scrollback.
+func (m harness) startConnectKeyEntry(provider string) (tea.Model, tea.Cmd) {
+	m.pickerMode = pickerConnectKey
+	m.pickerConnectFor = provider
+	m.pickerErr = nil
+	m.pickerNote = ""
+	m.pickerBusy = false
+
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = "paste or type API key"
+	ti.EchoMode = textinput.EchoPassword
+	ti.EchoCharacter = '•'
+	ti.CharLimit = 512
+	m.keyInput = ti
+	cmd := m.keyInput.Focus()
+	m.layout()
+	return m, cmd
+}
+
+func (m harness) handleConnectSave(msg connectSaveMsg) (tea.Model, tea.Cmd) {
+	if !m.pickerOpen || m.pickerMode != pickerConnectKey {
+		// Dismissed while the save was in flight; still ack the outcome.
+		if msg.err != nil {
+			m.appendPickerAck("  ↳ connect: " + msg.err.Error())
+		} else {
+			m.appendPickerAck("saved API key for " + Cyan(msg.provider))
+		}
+		return m, nil
+	}
+	m.pickerBusy = false
+	if msg.err != nil {
+		m.pickerErr = msg.err
+		return m, nil
+	}
+	provider := msg.provider
+	m.closePicker()
+	m.appendPickerAck("saved API key for " + Cyan(provider))
 	return m, nil
 }
 
@@ -190,6 +288,30 @@ func (m harness) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.pickerBusy {
 		return m, nil
 	}
+	if m.pickerMode == pickerConnectKey {
+		switch msg.String() {
+		case "enter":
+			key := strings.TrimSpace(m.keyInput.Value())
+			if key == "" {
+				m.pickerErr = errors.New("API key cannot be empty")
+				return m, nil
+			}
+			if m.pickerHooks.SaveKey == nil {
+				m.pickerErr = errors.New("credential saving is not wired up")
+				return m, nil
+			}
+			provider := m.pickerConnectFor
+			save := m.pickerHooks.SaveKey
+			m.pickerBusy = true
+			m.pickerErr = nil
+			return m, func() tea.Msg {
+				return connectSaveMsg{provider: provider, err: save(provider, key)}
+			}
+		}
+		var cmd tea.Cmd
+		m.keyInput, cmd = m.keyInput.Update(msg)
+		return m, cmd
+	}
 	if m.pickerMode == pickerModels {
 		switch msg.String() {
 		case "up", "ctrl+p":
@@ -241,6 +363,13 @@ func (m harness) choosePickerItem() (tea.Model, tea.Cmd) {
 	}
 	chosen := items[m.pickerSel]
 	hooks := m.pickerHooks
+	if m.pickerMode == pickerConnect {
+		if hooks.SaveKey == nil {
+			m.pickerErr = errors.New("credential saving is not wired up")
+			return m, nil
+		}
+		return m.startConnectKeyEntry(chosen.Value)
+	}
 	if m.pickerMode == pickerProviders {
 		if hooks.SelectProvider == nil {
 			m.pickerErr = errors.New("provider switching is not wired up")
@@ -320,6 +449,9 @@ func (m *harness) closePicker() {
 	m.pickerErr = nil
 	m.pickerBusy = false
 	m.pickerSel = 0
+	// Drop the entered key from memory as soon as the modal closes.
+	m.keyInput = textinput.Model{}
+	m.pickerConnectFor = ""
 	m.layout()
 }
 
@@ -360,32 +492,43 @@ func (m harness) viewPickerModal() string {
 		bodyRows = max(bodyRows-1, 1)
 		body.WriteString(Dimmed(" filter: ") + m.pickerFilter + "\n")
 	}
-
-	items := m.pickerFiltered()
-	switch {
-	case m.pickerBusy && len(items) == 0:
-		body.WriteString(Dimmed(" loading models…"))
-	case m.pickerErr != nil && len(items) == 0:
-		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).
-			Render(" " + m.pickerErr.Error()))
-	case len(items) == 0:
-		if m.pickerMode == pickerModels && m.pickerFilter != "" {
-			body.WriteString(Dimmed(" no matches — esc to cancel"))
-		} else {
-			body.WriteString(Dimmed(" nothing to choose from"))
-		}
-	default:
-		start := 0
-		if m.pickerSel >= bodyRows {
-			start = m.pickerSel - bodyRows + 1
-		}
-		for i := start; i < len(items) && i < start+bodyRows; i++ {
-			row := formatPickerRow(items[i], modalW-6)
-			if i == m.pickerSel {
-				row = selectedLineStyle.Render(row)
+	if m.pickerMode == pickerConnect {
+		title = " connect"
+		hintText = "  ↑/↓ or j/k: select · enter: enter API key · esc: cancel"
+	}
+	if m.pickerMode == pickerConnectKey {
+		title = " " + m.pickerConnectFor + " api key"
+		hintText = "  enter: save · esc: cancel"
+		bodyRows = max(bodyRows-2, 1)
+		body.WriteString(Dimmed(" enter your API key (input is masked):") + "\n")
+		body.WriteString(m.keyInput.View() + "\n")
+	} else {
+		items := m.pickerFiltered()
+		switch {
+		case m.pickerBusy && len(items) == 0:
+			body.WriteString(Dimmed(" loading models…"))
+		case m.pickerErr != nil && len(items) == 0:
+			body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).
+				Render(" " + m.pickerErr.Error()))
+		case len(items) == 0:
+			if m.pickerMode == pickerModels && m.pickerFilter != "" {
+				body.WriteString(Dimmed(" no matches — esc to cancel"))
+			} else {
+				body.WriteString(Dimmed(" nothing to choose from"))
 			}
-			body.WriteString(row)
-			body.WriteString("\n")
+		default:
+			start := 0
+			if m.pickerSel >= bodyRows {
+				start = m.pickerSel - bodyRows + 1
+			}
+			for i := start; i < len(items) && i < start+bodyRows; i++ {
+				row := formatPickerRow(items[i], modalW-6)
+				if i == m.pickerSel {
+					row = selectedLineStyle.Render(row)
+				}
+				body.WriteString(row)
+				body.WriteString("\n")
+			}
 		}
 	}
 
@@ -400,6 +543,8 @@ func (m harness) viewPickerModal() string {
 
 	if m.pickerBusy && m.pickerMode == pickerProviders {
 		hintText = "  switching provider…"
+	} else if m.pickerBusy && m.pickerMode == pickerConnectKey {
+		hintText = "  saving key…"
 	} else if m.pickerBusy {
 		hintText = "  saving…"
 	}

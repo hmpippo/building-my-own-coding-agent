@@ -15,6 +15,7 @@ import (
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/agent"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
+	"github.com/hmpippo/building-my-own-coding-agent/internal/credentials"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/memory"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/provider"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/ui"
@@ -484,8 +485,19 @@ func withRootProvider(t *testing.T, p provider.Provider) {
 	t.Cleanup(func() { rootAgent = old })
 }
 
+// withCredentials points the package-level credential store at a temp file
+// and restores the previous store when the test ends.
+func withCredentials(t *testing.T) *credentials.Store {
+	t.Helper()
+	old := activeCredentials
+	store := credentials.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	activeCredentials = store
+	t.Cleanup(func() { activeCredentials = old })
+	return store
+}
+
 func TestProviderPickerItemsMarksCurrentAndKeyNotes(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
+	store := withCredentials(t)
 	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
 
 	items := providerPickerItems()
@@ -504,24 +516,37 @@ func TestProviderPickerItemsMarksCurrentAndKeyNotes(t *testing.T) {
 	if !openai.Current {
 		t.Fatalf("active provider not marked current: %+v", openai)
 	}
-	if openai.Note != "no OPENAI_API_KEY" {
-		t.Fatalf("openai note = %q, want no OPENAI_API_KEY", openai.Note)
+	if openai.Note != "no API key — /connect" {
+		t.Fatalf("openai note = %q, want missing-key hint", openai.Note)
 	}
 	if mlx.Note != "" {
 		t.Fatalf("mlx should have no key note, got %q", mlx.Note)
 	}
+
+	if err := store.Set("openai", "sk-test"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	items = providerPickerItems()
+	for _, it := range items {
+		if it.Value == "openai" && it.Note != "" {
+			t.Fatalf("configured openai still has note %q", it.Note)
+		}
+	}
 }
 
 func TestPickerModelItemsFallsBackWhenKeyMissing(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
+	withCredentials(t)
+	// An env key must not satisfy the requirement: the credentials file is
+	// the single source of truth.
+	t.Setenv("OPENAI_API_KEY", "sk-env")
 	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
 
 	items, note, err := pickerModelItems()
 	if err != nil {
 		t.Fatalf("pickerModelItems: %v", err)
 	}
-	if !strings.Contains(note, "no OPENAI_API_KEY") || !strings.Contains(note, "restart") {
-		t.Fatalf("fallback note = %q, want key name and restart hint", note)
+	if !strings.Contains(note, "no API key") || !strings.Contains(note, "/connect") {
+		t.Fatalf("fallback note = %q, want missing-key hint", note)
 	}
 	if len(items) != len(knownModels["openai"]) {
 		t.Fatalf("fallback items = %d, want %d built-in models", len(items), len(knownModels["openai"]))
@@ -570,19 +595,103 @@ func TestPickerModelItemsUsesLiveListForKeylessProvider(t *testing.T) {
 }
 
 func TestProviderKeyWarning(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
+	store := withCredentials(t)
+	t.Setenv("OPENAI_API_KEY", "sk-env")
 	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
-	if got := providerKeyWarning(); got != "⚠ OPENAI_API_KEY not set" {
+	if got := providerKeyWarning(); got != "⚠ no API key — /connect" {
 		t.Fatalf("missing-key warning = %q", got)
 	}
 
-	t.Setenv("OPENAI_API_KEY", "sk-test")
+	if err := store.Set("openai", "sk-test"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
 	if got := providerKeyWarning(); got != "" {
-		t.Fatalf("warning with key set = %q, want empty", got)
+		t.Fatalf("warning with saved key = %q, want empty", got)
 	}
 
 	withRootProvider(t, provider.NewOpenAICompatibleProvider("mlx", "http://127.0.0.1:1", "", "m", "", 64))
 	if got := providerKeyWarning(); got != "" {
 		t.Fatalf("mlx warning = %q, want empty", got)
+	}
+}
+
+func TestResolveAPIKeyReadsStoreOnly(t *testing.T) {
+	store := withCredentials(t)
+	t.Setenv("ANTHROPIC_API_KEY", "env-key")
+	if err := store.Set("anthropic", "stored-key"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	got, err := resolveAPIKey("anthropic")
+	if err != nil || got != "stored-key" {
+		t.Fatalf("resolveAPIKey = %q, %v; want stored-key from credentials", got, err)
+	}
+	if got, err := resolveAPIKey("mlx"); err != nil || got != "" {
+		t.Fatalf("keyless resolveAPIKey = %q, %v", got, err)
+	}
+}
+
+func TestConnectPickerItemsExcludeKeylessAndShowState(t *testing.T) {
+	store := withCredentials(t)
+	if err := store.Set("openai", "sk-test"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "sk-test", "gpt-5", "", 64))
+
+	notes := map[string]string{}
+	for _, it := range connectPickerItems() {
+		notes[it.Value] = it.Note
+	}
+	if _, ok := notes["mlx"]; ok {
+		t.Fatalf("/connect must exclude keyless mlx: %+v", notes)
+	}
+	for _, name := range []string{"anthropic", "openai", "openrouter"} {
+		if _, ok := notes[name]; !ok {
+			t.Errorf("/connect missing %s: %+v", name, notes)
+		}
+	}
+	if notes["openai"] != "configured" {
+		t.Errorf("openai note = %q, want configured", notes["openai"])
+	}
+	if notes["anthropic"] != "not configured" {
+		t.Errorf("anthropic note = %q, want not configured", notes["anthropic"])
+	}
+}
+
+func TestConnectSaveKeyPersistsAndReloadsActiveProvider(t *testing.T) {
+	store := withCredentials(t)
+	withRootProvider(t, provider.NewOpenAICompatibleProvider("openai", "http://127.0.0.1:1", "", "gpt-5", "", 64))
+	oldProvider := rootAgent.Provider
+
+	if err := connectSaveKey("openai", "  sk-new  "); err != nil {
+		t.Fatalf("connectSaveKey: %v", err)
+	}
+	if got, err := store.Get("openai"); err != nil || got != "sk-new" {
+		t.Fatalf("stored key = %q, %v; want trimmed sk-new", got, err)
+	}
+	if rootAgent.Provider == oldProvider {
+		t.Fatal("saving a key for the active provider should rebuild it immediately")
+	}
+	if got := rootAgent.Provider.Model(); got != "gpt-5" {
+		t.Errorf("model after reload = %q, want preserved gpt-5", got)
+	}
+}
+
+func TestConnectSaveKeyInactiveProviderAndKeylessRejected(t *testing.T) {
+	store := withCredentials(t)
+	mock := provider.NewMockProvider()
+	withRootProvider(t, mock)
+	oldProvider := rootAgent.Provider
+
+	if err := connectSaveKey("openrouter", "sk-or"); err != nil {
+		t.Fatalf("connectSaveKey openrouter: %v", err)
+	}
+	if rootAgent.Provider != oldProvider {
+		t.Error("saving a key for an inactive provider must not switch providers")
+	}
+	if got, err := store.Get("openrouter"); err != nil || got != "sk-or" {
+		t.Fatalf("stored openrouter key = %q, %v", got, err)
+	}
+	if err := connectSaveKey("mlx", "nope"); err == nil {
+		t.Error("saving a key for keyless mlx should error")
 	}
 }

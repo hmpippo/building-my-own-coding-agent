@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -289,6 +290,10 @@ type harness struct {
 	pickerNote   string
 	pickerErr    error
 	pickerBusy   bool
+	// connect-key step state: the masked input buffer and whose key it is.
+	// Cleared by closePicker so the secret never lingers after the modal.
+	keyInput         textinput.Model
+	pickerConnectFor string
 
 	// command-result modal state. Like sessionsOpen, independent of
 	// modelState: the agentDoneMsg that follows a slash command must not
@@ -589,6 +594,12 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ModelPickerOpenMsg:
 		return m.openModelPicker()
+
+	case ConnectOpenMsg:
+		return m.openConnectPicker(msg.Provider)
+
+	case connectSaveMsg:
+		return m.handleConnectSave(msg)
 
 	case pickerModelsMsg:
 		return m.handlePickerModels(msg)
@@ -1290,6 +1301,9 @@ func (m *harness) layout() {
 		m.debugView.Height = max(modalH-4, 4)
 		m.resultView.Width = max(modalW-4, 20)
 		m.resultView.Height = max(modalH-4, 4)
+		if m.pickerMode == pickerConnectKey {
+			m.keyInput.Width = max(modalW-10, 10)
+		}
 		return
 	}
 

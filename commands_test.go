@@ -220,6 +220,42 @@ func TestResolveConversationPath(t *testing.T) {
 	}
 }
 
+func TestConnectCommandHeadlessAndRegistered(t *testing.T) {
+	if _, ok := commands["connect"]; !ok {
+		t.Fatal("/connect command not registered")
+	}
+	store := withCredentials(t)
+	if err := store.Set("openai", "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	oldProgram := activeProgram
+	activeProgram = nil
+	t.Cleanup(func() { activeProgram = oldProgram })
+
+	var buf bytes.Buffer
+	cmdConnect("", &buf)
+	out := buf.String()
+	for _, want := range []string{"anthropic", "not configured", "openai", "configured", "openrouter"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/connect headless output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "mlx") {
+		t.Errorf("/connect headless output should exclude keyless mlx:\n%s", out)
+	}
+
+	buf.Reset()
+	cmdConnect("mlx", &buf)
+	if !strings.Contains(buf.String(), "needs no API key") {
+		t.Errorf("/connect mlx output = %q", buf.String())
+	}
+	buf.Reset()
+	cmdConnect("bogus", &buf)
+	if !strings.Contains(buf.String(), "unknown provider") {
+		t.Errorf("/connect bogus output = %q", buf.String())
+	}
+}
+
 func TestProviderAndModelCommandsFallbackToTextWithoutProgram(t *testing.T) {
 	oldAgent, oldProgram := rootAgent, activeProgram
 	activeProgram = nil

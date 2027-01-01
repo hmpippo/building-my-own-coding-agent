@@ -363,3 +363,147 @@ func TestIdleStatusShowsKeyWarning(t *testing.T) {
 		t.Fatalf("empty warning still rendered: %q", got)
 	}
 }
+
+func TestConnectFlowPickerMaskedInputAndSave(t *testing.T) {
+	var gotProvider, gotKey string
+	m := newTestHarness()
+	m.width, m.height = 100, 30
+	m.layout()
+	m.pickerHooks = PickerHooks{
+		ConnectProviders: func() []PickerItem {
+			return []PickerItem{
+				{Value: "anthropic", Label: "anthropic", Note: "not configured"},
+				{Value: "openai", Label: "openai", Note: "configured", Current: true},
+			}
+		},
+		SaveKey: func(provider, key string) error {
+			gotProvider, gotKey = provider, key
+			return nil
+		},
+	}
+
+	next, _ := m.Update(ConnectOpenMsg{})
+	m = next.(harness)
+	if !m.pickerOpen || m.pickerMode != pickerConnect {
+		t.Fatalf("ConnectOpenMsg: open=%v mode=%v", m.pickerOpen, m.pickerMode)
+	}
+	if view := m.View(); !strings.Contains(view, "connect") || !strings.Contains(view, "not configured") ||
+		!strings.Contains(view, "configured") {
+		t.Fatalf("connect picker view wrong:\n%s", view)
+	}
+
+	m = sendKey(t, m, key(tea.KeyUp))
+	next, cmd := m.Update(key(tea.KeyEnter))
+	m = next.(harness)
+	if m.pickerMode != pickerConnectKey || m.pickerConnectFor != "anthropic" {
+		t.Fatalf("after enter: mode=%v provider=%q", m.pickerMode, m.pickerConnectFor)
+	}
+	if cmd == nil {
+		t.Fatal("entering key mode should focus the input")
+	}
+	if view := m.View(); !strings.Contains(view, "anthropic api key") {
+		t.Fatalf("key prompt view missing title:\n%s", view)
+	}
+
+	m = sendKey(t, m, runeKey(" sk-secret "))
+	view := m.View()
+	if strings.Contains(view, "sk-secret") {
+		t.Fatalf("key prompt leaked plaintext input:\n%s", view)
+	}
+	if !strings.Contains(view, "•") {
+		t.Fatalf("key prompt should render password mask:\n%s", view)
+	}
+
+	next, cmd = m.Update(key(tea.KeyEnter))
+	m = next.(harness)
+	if !m.pickerBusy || cmd == nil {
+		t.Fatalf("enter on key should start save command (busy=%v cmd=%v)", m.pickerBusy, cmd)
+	}
+	next, _ = m.Update(cmd())
+	m = next.(harness)
+	if gotProvider != "anthropic" || gotKey != "sk-secret" {
+		t.Fatalf("SaveKey got (%q, %q), want (anthropic, trimmed sk-secret)", gotProvider, gotKey)
+	}
+	if m.pickerOpen {
+		t.Fatal("connect modal should close after save")
+	}
+	if m.keyInput.Value() != "" {
+		t.Fatalf("key input retained secret after close: %q", m.keyInput.Value())
+	}
+	if !strings.Contains(m.output.String(), "saved API key for") || !strings.Contains(m.output.String(), "anthropic") {
+		t.Fatalf("save ack missing: %q", m.output.String())
+	}
+	if strings.Contains(m.output.String(), "sk-secret") {
+		t.Fatalf("scrollback leaked key: %q", m.output.String())
+	}
+}
+
+func TestConnectEmptyKeyAndSaveError(t *testing.T) {
+	saveCalls := 0
+	m := newTestHarness()
+	m.width, m.height = 100, 30
+	m.layout()
+	m.pickerHooks = PickerHooks{
+		ConnectProviders: func() []PickerItem {
+			return []PickerItem{{Value: "openai", Label: "openai"}}
+		},
+		SaveKey: func(provider, key string) error {
+			saveCalls++
+			return errors.New("disk full")
+		},
+	}
+	next, _ := m.Update(ConnectOpenMsg{Provider: "openai"})
+	m = next.(harness)
+	if !m.pickerOpen || m.pickerMode != pickerConnectKey || m.pickerConnectFor != "openai" {
+		t.Fatalf("direct ConnectOpenMsg: open=%v mode=%v provider=%q",
+			m.pickerOpen, m.pickerMode, m.pickerConnectFor)
+	}
+
+	// Empty input must not call SaveKey.
+	next, cmd := m.Update(key(tea.KeyEnter))
+	m = next.(harness)
+	if cmd != nil || saveCalls != 0 || m.pickerErr == nil {
+		t.Fatalf("empty key: cmd=%v calls=%d err=%v", cmd, saveCalls, m.pickerErr)
+	}
+	if !strings.Contains(m.View(), "cannot be empty") {
+		t.Fatalf("empty-key error not shown:\n%s", m.View())
+	}
+
+	m = sendKey(t, m, runeKey("sk-x"))
+	next, cmd = m.Update(key(tea.KeyEnter))
+	m = next.(harness)
+	next, _ = m.Update(cmd())
+	m = next.(harness)
+	if saveCalls != 1 {
+		t.Fatalf("SaveKey calls = %d, want 1", saveCalls)
+	}
+	if !m.pickerOpen || m.pickerMode != pickerConnectKey || m.pickerErr == nil {
+		t.Fatalf("save error should keep modal open with error: open=%v mode=%v err=%v",
+			m.pickerOpen, m.pickerMode, m.pickerErr)
+	}
+	if !strings.Contains(m.View(), "disk full") {
+		t.Fatalf("save error not shown:\n%s", m.View())
+	}
+
+	m = sendKey(t, m, key(tea.KeyEsc))
+	if m.pickerOpen || m.keyInput.Value() != "" {
+		t.Fatalf("esc should close and clear key state: open=%v value=%q", m.pickerOpen, m.keyInput.Value())
+	}
+}
+
+func TestConnectPickerUnknownDirectProviderShowsError(t *testing.T) {
+	m := newTestHarness()
+	m.width, m.height = 100, 30
+	m.layout()
+	m.pickerHooks = PickerHooks{
+		ConnectProviders: func() []PickerItem {
+			return []PickerItem{{Value: "openai", Label: "openai"}}
+		},
+		SaveKey: func(string, string) error { return nil },
+	}
+	next, _ := m.Update(ConnectOpenMsg{Provider: "mlx"})
+	m = next.(harness)
+	if !m.pickerOpen || m.pickerMode != pickerConnect || m.pickerErr == nil {
+		t.Fatalf("unknown direct provider: open=%v mode=%v err=%v", m.pickerOpen, m.pickerMode, m.pickerErr)
+	}
+}

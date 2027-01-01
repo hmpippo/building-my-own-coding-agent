@@ -29,11 +29,14 @@
 ## Build / run
 
 ```sh
-export ANTHROPIC_API_KEY=sk-ant-...
-go run .         # launches the TUI
+go run .         # launches the TUI; run /connect once to save an API key
 go build ./...   # sanity check
 go vet ./...     # before committing
 ```
+
+API keys live only in `~/.config/harness/credentials.json` (0600, honoring
+`$XDG_CONFIG_HOME`); env vars are ignored. `/connect` prompts for a provider's
+key and saves it, and it takes effect immediately when that provider is active.
 
 ## Optional config files
 

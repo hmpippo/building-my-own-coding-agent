@@ -37,6 +37,7 @@ var commands = map[string]command{}
 func init() {
 	commands["help"] = command{description: "show available commands", run: cmdHelp}
 	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
+	commands["connect"] = command{description: "save an API key for a provider", usage: "/connect [provider]", run: cmdConnect}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
 	commands["permission"] = command{
 		description: "show or change the tool permission policy",
@@ -329,28 +330,62 @@ func cmdProvider(args string, out io.Writer) {
 	fmt.Fprintf(out, "provider: %s  %s\n",
 		ui.Cyan(ProviderKind(rootAgent.Provider)),
 		ui.Dimmed("(model: "+rootAgent.Provider.Model()+")"))
-	if env := apiKeyEnv(name); env != "" && !apiKeySet(name) {
-		fmt.Fprintln(out, ui.Dimmed("warning: "+env+" is not set; the next call will fail"))
+	if providerNeedsKey(name) {
+		if key, err := resolveAPIKey(name); err != nil {
+			fmt.Fprintln(out, ui.Dimmed("warning: credentials file unreadable; /connect will show the error"))
+		} else if key == "" {
+			fmt.Fprintln(out, ui.Dimmed("warning: no API key — run /connect; the next call will fail"))
+		}
 	}
 }
 
-func apiKeySet(provider string) bool {
-	return os.Getenv(apiKeyEnv(provider)) != ""
+// keyProviders returns the KnownProviders that require an API key, in the
+// shared display order. /connect adds keys for these and only these.
+func keyProviders() []string {
+	out := make([]string, 0, len(KnownProviders))
+	for _, p := range KnownProviders {
+		if providerNeedsKey(p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
-// apiKeyEnv returns the env var holding the provider's key. An empty name
-// means the backend needs no key (e.g. a local MLX server), so cmdProvider
-// must not warn about it.
-func apiKeyEnv(provider string) string {
-	switch provider {
-	case "openai":
-		return "OPENAI_API_KEY"
-	case "anthropic":
-		return "ANTHROPIC_API_KEY"
-	case "openrouter":
-		return "OPENROUTER_API_KEY"
-	default:
-		return ""
+// cmdConnect opens the interactive picker + masked key prompt in the TUI.
+// /connect <provider> skips straight to the prompt. Without a program
+// (headless/tests) it falls back to listing which providers have keys saved.
+func cmdConnect(args string, out io.Writer) {
+	name := strings.TrimSpace(args)
+	if name != "" {
+		known := false
+		for _, p := range KnownProviders {
+			if p == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			fmt.Fprintf(out, "connect: unknown provider %q (choices: %s)\n", name, strings.Join(keyProviders(), ", "))
+			return
+		}
+		if !providerNeedsKey(name) {
+			fmt.Fprintf(out, "connect: %s needs no API key\n", name)
+			return
+		}
+	}
+	if activeProgram != nil {
+		activeProgram.Send(ui.ConnectOpenMsg{Provider: name})
+		return
+	}
+	fmt.Fprintln(out, ui.Dimmed("open the TUI to enter an API key with /connect"))
+	for _, p := range keyProviders() {
+		state := "not configured"
+		if key, err := resolveAPIKey(p); err != nil {
+			state = "credentials unreadable"
+		} else if key != "" {
+			state = "configured"
+		}
+		fmt.Fprintf(out, "  %s  %s\n", ui.Cyan(p), ui.Dimmed(state))
 	}
 }
 

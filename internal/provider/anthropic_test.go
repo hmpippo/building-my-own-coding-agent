@@ -44,9 +44,8 @@ func TestAnthropicStreamAccumulatesMessage(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
-	t.Setenv("ANTHROPIC_API_KEY", "test-key")
 
-	p := NewAnthropicProvider(anthropic.Model("claude-sonnet-4-6"), 64, "sys")
+	p := NewAnthropicProvider("test-key", anthropic.Model("claude-sonnet-4-6"), 64, "sys")
 	var deltas []string
 	resp, err := p.Stream(context.Background(), []api.Message{{
 		Role:    api.RoleUser,
@@ -104,9 +103,8 @@ func TestAnthropicDescribeImage(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
-	t.Setenv("ANTHROPIC_API_KEY", "test-key")
 
-	p := NewAnthropicProvider(anthropic.Model("claude-sonnet-4-6"), 128, "")
+	p := NewAnthropicProvider("test-key", anthropic.Model("claude-sonnet-4-6"), 128, "")
 	text, err := p.DescribeImage(context.Background(), ImageInput{Data: img, MediaType: "image/png"}, prompt)
 	if err != nil {
 		t.Fatalf("DescribeImage: %v", err)
@@ -130,5 +128,38 @@ func TestAnthropicDescribeImage(t *testing.T) {
 	}
 	if u := p.TotalUsage(); u.InputTokens != 5 || u.OutputTokens != 2 {
 		t.Errorf("usage = %+v, want in=5 out=2", u)
+	}
+}
+
+// TestAnthropicProviderIgnoresEnvCredentials pins the credentials-file-only
+// rule: the SDK must not fall back to env credentials when no key is passed.
+func TestAnthropicProviderIgnoresEnvCredentials(t *testing.T) {
+	type authHeaders struct{ apiKey, authorization string }
+	headers := make(chan authHeaders, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- authHeaders{r.Header.Get("X-Api-Key"), r.Header.Get("Authorization")}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "env-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "env-token")
+
+	img := ImageInput{Data: []byte{1}, MediaType: "image/png"}
+	if _, err := NewAnthropicProvider("cred-key", anthropic.Model("claude-sonnet-4-6"), 64, "").
+		DescribeImage(context.Background(), img, "p"); err != nil {
+		t.Fatalf("DescribeImage: %v", err)
+	}
+	if got := <-headers; got.apiKey != "cred-key" || strings.Contains(got.authorization, "env-token") {
+		t.Errorf("headers = %+v, want explicit cred-key and no env token", got)
+	}
+
+	if _, err := NewAnthropicProvider("", anthropic.Model("claude-sonnet-4-6"), 64, "").
+		DescribeImage(context.Background(), img, "p"); err != nil {
+		t.Fatalf("DescribeImage with empty key: %v", err)
+	}
+	if got := <-headers; got.apiKey == "env-key" || strings.Contains(got.authorization, "env-token") {
+		t.Errorf("empty key fell back to env credentials: %+v", got)
 	}
 }

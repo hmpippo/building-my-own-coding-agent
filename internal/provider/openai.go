@@ -36,11 +36,10 @@ type OpenAIProvider struct {
 	total api.Usage
 }
 
-// NewOpenAIProvider constructs the provider. The SDK reads OPENAI_API_KEY
-// from the environment by default; pass option.WithAPIKey if you need to
-// override.
-func NewOpenAIProvider(model, system string, maxTokens int64) *OpenAIProvider {
-	return NewOpenAICompatibleProvider("openai", "", "", model, system, maxTokens)
+// NewOpenAIProvider constructs the provider. The key must be supplied
+// explicitly; the harness's credentials file is the single source of truth.
+func NewOpenAIProvider(apiKey, model, system string, maxTokens int64) *OpenAIProvider {
+	return NewOpenAICompatibleProvider("openai", "", apiKey, model, system, maxTokens)
 }
 
 // NewOpenAICompatibleProvider points the same adapter at an arbitrary
@@ -56,8 +55,13 @@ func NewOpenAICompatibleProvider(kind, baseURL, apiKey, model, system string, ma
 	if baseURL != "" {
 		opts = append(opts, option.WithBaseURL(baseURL))
 	}
-	if apiKey != "" {
-		opts = append(opts, option.WithAPIKey(apiKey))
+	// Always set the key, even when empty, so the SDK never falls back to
+	// OPENAI_API_KEY from the environment — the credentials file is the
+	// single source of truth. WithAPIKey("") still emits an empty Bearer
+	// header, so drop it for keyless backends like mlx.
+	opts = append(opts, option.WithAPIKey(apiKey))
+	if apiKey == "" {
+		opts = append(opts, option.WithHeaderDel("authorization"))
 	}
 	return &OpenAIProvider{
 		client:    openai.NewClient(opts...),

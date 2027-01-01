@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 
 	"github.com/hmpippo/building-my-own-coding-agent/internal/api"
 	"github.com/hmpippo/building-my-own-coding-agent/internal/debug"
@@ -28,9 +30,20 @@ type AnthropicProvider struct {
 	total api.Usage // cumulative across every Send call on this provider
 }
 
-func NewAnthropicProvider(model anthropic.Model, maxTokens int64, system string) *AnthropicProvider {
+// NewAnthropicProvider takes the API key explicitly and disables the SDK's
+// environment credential chain (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN,
+// profiles, federation) so the credentials file is the single source of
+// truth. ANTHROPIC_BASE_URL is still honored for proxy/test endpoints.
+func NewAnthropicProvider(apiKey string, model anthropic.Model, maxTokens int64, system string) *AnthropicProvider {
+	opts := []option.RequestOption{
+		option.WithoutEnvironmentDefaults(),
+		option.WithAPIKey(apiKey),
+	}
+	if baseURL := os.Getenv("ANTHROPIC_BASE_URL"); baseURL != "" {
+		opts = append(opts, option.WithBaseURL(baseURL))
+	}
 	return &AnthropicProvider{
-		client:    anthropic.NewClient(),
+		client:    anthropic.NewClient(opts...),
 		model:     model,
 		maxTokens: maxTokens,
 		system:    system,
