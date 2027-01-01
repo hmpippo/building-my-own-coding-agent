@@ -35,7 +35,7 @@ type command struct {
 var commands = map[string]command{}
 
 func init() {
-	commands["h"] = command{description: "show available commands", run: cmdHelp}
+	commands["help"] = command{description: "show available commands", run: cmdHelp}
 	commands["provider"] = command{description: "show or change the LLM provider", usage: "/provider [anthropic|openai|openrouter|mlx]", run: cmdProvider}
 	commands["model"] = command{description: "show or change the model", usage: "/model [name]", run: cmdModel}
 	commands["permission"] = command{
@@ -179,6 +179,28 @@ func commandOutputShouldOpenModal(text string) bool {
 	}
 	trimmed := strings.TrimRight(text, "\n")
 	return strings.Count(trimmed, "\n")+1 > inlineMaxLines
+}
+
+// slashCommandCatalog returns the completion list for the TUI's slash-command
+// popup. Sorted by name so the unfiltered list is stable, and built from the
+// same commands map that dispatches them so the popup can't drift from what
+// actually runs.
+func slashCommandCatalog() []ui.SlashCommand {
+	names := make([]string, 0, len(commands))
+	for n := range commands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]ui.SlashCommand, 0, len(names))
+	for _, n := range names {
+		c := commands[n]
+		out = append(out, ui.SlashCommand{
+			Name:        n,
+			Usage:       c.usage,
+			Description: c.description,
+		})
+	}
+	return out
 }
 
 func cmdHelp(_ string, out io.Writer) {

@@ -265,7 +265,17 @@ type harness struct {
 	mentionQuery   string
 	mentionEntries []mention.Entry
 	mentionIdx     int
-	mentionPopupH  int // last laid-out picker height, for relayout detection
+
+	// slash-command completion state. Only one of the input popups can be
+	// open at a time: slash completion requires the input to start with '/',
+	// mention completion requires an '@' token.
+	slashHooks   SlashHooks
+	slashOpen    bool
+	slashQuery   string
+	slashMatches []SlashCommand
+	slashIdx     int
+
+	popupH int // last laid-out popup height, for relayout detection
 
 	// provider/model picker modal state. Like sessionsOpen, independent of
 	// modelState so the trailing agentDoneMsg after a slash command cannot
@@ -364,7 +374,7 @@ var activeViewportWidth atomic.Int64
 // should fall back to their default width.
 func CurrentWidth() int { return int(activeViewportWidth.Load()) }
 
-func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks, pickerHooks PickerHooks, location WorkspaceLocation) *tea.Program {
+func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, policyFunc PolicyFunc, sessionHooks SessionHooks, pickerHooks PickerHooks, slashHooks SlashHooks, location WorkspaceLocation) *tea.Program {
 	width := TermWidth()
 	activeViewportWidth.Store(int64(width))
 	banner := BannerText(width)
@@ -374,6 +384,7 @@ func NewProgram(runner AgentRunner, usageFunc UsageFunc, shutdown ShutdownFunc, 
 	m.bannerWidth = width
 	m.sessionHooks = sessionHooks
 	m.pickerHooks = pickerHooks
+	m.slashHooks = slashHooks
 	// Enable cell motion by default for click-to-select in the debug panel.
 	// No WithMouseAllMotion: that would track every pointer move. Hold
 	// Option/Shift to drag-select, or use `/mouse off` to give the terminal
@@ -658,6 +669,21 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pickerOpen {
 			return m.updatePicker(msg)
 		}
+		// The input completion popups get first crack at keys so tab accepts
+		// a candidate instead of toggling the debug panel, and esc closes
+		// the popup instead of reaching the textarea.
+		if m.slashOpen {
+			if next, cmd, handled := m.updateSlashKey(msg); handled {
+				next.syncInputHeight()
+				return next, cmd
+			}
+		}
+		if m.mentionOpen {
+			if next, cmd, handled := m.updateMentionKey(msg); handled {
+				next.syncInputHeight()
+				return next, cmd
+			}
+		}
 		// Tab toggles focus between the input box and the debug panel,
 		// regardless of which is currently active. Only meaningful when the
 		// panel is visible.
@@ -666,15 +692,6 @@ func (m harness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.debugFocus {
 			return m.updateDebugFocus(msg)
-		}
-		// The @-mention picker gets first crack at keys so tab accepts a
-		// candidate instead of toggling the debug panel, and esc closes the
-		// picker instead of reaching the textarea.
-		if m.mentionOpen {
-			if next, cmd, handled := m.updateMentionKey(msg); handled {
-				next.syncInputHeight()
-				return next, cmd
-			}
 		}
 		if m.state == stateRunning && msg.Type == tea.KeyEsc {
 			if m.runCancel != nil && !m.runCancelled {
@@ -861,6 +878,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.viewport.GotoBottom()
 			m.followBottom = true
 		}
+		m.closeSlash()
 		m.closeMention()
 		m.input.SetValue("")
 		m.rememberInput(text)
@@ -881,10 +899,12 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.beginShutdown(false)
 
 	case tea.KeyCtrlP:
+		m.closeSlash()
 		m.closeMention()
 		return m.historyBack()
 
 	case tea.KeyCtrlN:
+		m.closeSlash()
 		m.closeMention()
 		return m.historyForward()
 
@@ -897,6 +917,7 @@ func (m harness) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.refreshSlash()
 	m.refreshMention()
 	return m, cmd
 }
@@ -1230,14 +1251,26 @@ func (m *harness) rememberInput(text string) {
 // the rows.
 func (m *harness) syncInputHeight() {
 	before := m.input.Height()
-	beforePopup := m.mentionPopupH
+	beforePopup := m.popupH
 	fitTextarea(&m.input)
-	if m.input.Height() != before || m.mentionPopupHeight() != beforePopup {
+	if m.input.Height() != before || m.activePopupHeight() != beforePopup {
 		m.layout()
 		if m.followBottom {
 			m.viewport.GotoBottom()
 		}
 	}
+}
+
+// activePopupHeight is the height of whichever input completion popup is
+// open. The slash and mention pickers share the same slot under the input.
+func (m harness) activePopupHeight() int {
+	if m.slashOpen {
+		return m.slashPopupHeight()
+	}
+	if m.mentionOpen {
+		return m.mentionPopupHeight()
+	}
+	return 0
 }
 
 // layout recomputes viewport widths/heights from the current window size.
@@ -1247,7 +1280,7 @@ func (m *harness) syncInputHeight() {
 func (m *harness) layout() {
 	m.input.SetWidth(max(m.width-6, 20))
 	fitTextarea(&m.input)
-	m.mentionPopupH = m.mentionPopupHeight()
+	m.popupH = m.activePopupHeight()
 
 	if m.inModal() {
 		modalW, modalH := m.modalSize()
@@ -1260,8 +1293,8 @@ func (m *harness) layout() {
 		return
 	}
 
-	// spinner line (1) + box border (2) + textarea rows + picker + hint (1)
-	inputHeight := 1 + 2 + m.input.Height() + m.mentionPopupHeight() + 1
+	// spinner line (1) + box border (2) + textarea rows + popup + hint (1)
+	inputHeight := 1 + 2 + m.input.Height() + m.activePopupHeight() + 1
 	debugH := 0
 	if debug.Enabled() {
 		debugH = debugPanelHeight
@@ -2041,7 +2074,9 @@ func (m harness) inputArea() string {
 		Width(w).
 		Render(m.input.View())
 	popup := ""
-	if m.mentionOpen {
+	if m.slashOpen {
+		popup = "\n" + m.slashPopup()
+	} else if m.mentionOpen {
 		popup = "\n" + m.mentionPopup()
 	}
 	hint := Dimmed(m.hintText())
@@ -2134,6 +2169,9 @@ func plural(n int) string {
 // hintText returns the keymap hint shown under the input box. Changes with
 // the active focus so the user always sees which keys are live.
 func (m harness) hintText() string {
+	if m.slashOpen {
+		return "  ↑/↓: select · tab/enter: complete · esc: close"
+	}
 	if m.mentionOpen {
 		return "  ↑/↓: select · tab/enter: accept · esc: close"
 	}

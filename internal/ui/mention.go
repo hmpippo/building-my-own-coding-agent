@@ -153,6 +153,9 @@ func (m *harness) refreshMention() {
 	}
 	idx := m.mentionIndexFor(query)
 	entries := idx.Candidates(query, mentionCandidateLimit)
+	if m.slashOpen {
+		m.closeSlash()
+	}
 	m.mentionOpen = true
 	m.mentionStart = start
 	m.mentionQuery = query

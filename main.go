@@ -595,7 +595,8 @@ func main() {
 		SelectModel:    pickerSelectModel,
 		KeyWarning:     providerKeyWarning,
 	}
-	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks,
+	slashHooks := ui.SlashHooks{Commands: slashCommandCatalog}
+	program := ui.NewProgram(runner, usageFunc, shutdown, policyFunc, sessionHooks, pickerHooks, slashHooks,
 		ui.NewWorkspaceLocation(cwd, home))
 	activeProgram = program
 

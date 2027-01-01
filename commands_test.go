@@ -97,6 +97,30 @@ func TestLoadConversationRejectsBadFiles(t *testing.T) {
 	}
 }
 
+func TestHelpCommandAndCompletionCatalog(t *testing.T) {
+	if _, ok := commands["help"]; !ok {
+		t.Error("/help command not registered")
+	}
+	if _, ok := commands["h"]; ok {
+		t.Error("/h should be replaced by /help")
+	}
+	var foundHelp, foundH bool
+	for _, c := range slashCommandCatalog() {
+		switch c.Name {
+		case "help":
+			foundHelp = c.Description != ""
+		case "h":
+			foundH = true
+		}
+	}
+	if !foundHelp {
+		t.Error("/help missing from slash completion catalog")
+	}
+	if foundH {
+		t.Error("/h still present in slash completion catalog")
+	}
+}
+
 func TestSessionCommandsRegistered(t *testing.T) {
 	if _, ok := commands["sessions"]; !ok {
 		t.Error("/sessions command not registered")
